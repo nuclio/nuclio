@@ -152,7 +152,7 @@ jobs:
           fi
 
       - name: Scan image
-        uses: anchore/scan-action@27805bf3b4e84b4a5c980df22ed233c00390a439 # 7.4.2
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # 7.4.3
         id: scan
         with:
           image: ${{ env.image_name }}
@@ -164,7 +164,7 @@ jobs:
       - name: Upload scan results
         # by default we don't upload results to github
         if: github.event.inputs.publish_results != ''
-        uses: github/codeql-action/upload-sarif@v4.39.3
+        uses: github/codeql-action/upload-sarif@v4.39.5
         with:
           sarif_file: ${{ steps.scan.outputs.sarif }}
           category: ${{ matrix.image_rule }}
@@ -197,7 +197,7 @@ jobs:
           fi
 
       - name: Scan fs
-        uses: anchore/scan-action@27805bf3b4e84b4a5c980df22ed233c00390a439 # 7.4.2
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # 7.4.3
         id: scan
         with:
           path: "."
@@ -208,7 +208,7 @@ jobs:
 
       - name: Upload scan results
         if: github.event.inputs.publish_results != ''
-        uses: github/codeql-action/upload-sarif@v4.39.3
+        uses: github/codeql-action/upload-sarif@v4.39.5
         with:
           sarif_file: ${{ steps.scan.outputs.sarif }}
           category: filesystem
