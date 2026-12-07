@@ -1162,6 +1162,18 @@ func (suite *testSuite) TestGetProcessorDockerfileBaseImage() {
 			expected:                "local-registry:5000/python:3.7",
 		},
 		{
+			name:                    "Qualified Docker Hub image is replaced by the configured registry",
+			runtimeDefaultBaseImage: "docker.io/library/eclipse-temurin:25-jre-noble",
+			baseImageRegistry:       "my-registry.io",
+			expected:                "my-registry.io/eclipse-temurin:25-jre-noble",
+		},
+		{
+			name:                    "Qualified Docker Hub image is kept when no registry is configured",
+			runtimeDefaultBaseImage: "docker.io/library/eclipse-temurin:25-jre-noble",
+			baseImageRegistry:       "",
+			expected:                "docker.io/library/eclipse-temurin:25-jre-noble",
+		},
+		{
 			name:                    "Simple image without registry",
 			runtimeDefaultBaseImage: "python:3.8",
 			baseImageRegistry:       "my-registry.io",
