@@ -375,8 +375,7 @@ endif
 NUCLIO_DOCKER_DASHBOARD_IMAGE_NAME    		= $(NUCLIO_DOCKER_REPO)/dashboard:$(NUCLIO_DOCKER_IMAGE_TAG)
 NUCLIO_DOCKER_DASHBOARD_IMAGE_NAME_CACHE    = $(NUCLIO_CACHE_REPO)/dashboard:$(NUCLIO_DOCKER_IMAGE_CACHE_TAG)
 NUCLIO_DOCKER_DASHBOARD_UHTTPC_ARCH  		?= $(NUCLIO_ARCH)
-# TODO: switch to nuclio/uhttpc once 0.0.3 is published there (Docker Hub only has 0.0.1/latest today)
-NUCLIO_DOCKER_DASHBOARD_UHTTPC_IMAGE   		?= gcr.io/iguazio/uhttpc:0.0.3
+NUCLIO_DOCKER_DASHBOARD_UHTTPC_IMAGE   		?= quay.io/nuclio/uhttpc:0.0.4
 
 ifeq ($(NUCLIO_ARCH), armhf)
 	NUCLIO_DOCKER_DASHBOARD_NGINX_BASE_IMAGE  ?= arm32v7/nginx:1.31-alpine
