@@ -26,7 +26,7 @@ FROM ${NUCLIO_DOCKER_JAVA_OPENJDK} as user-handler-builder
 ARG DEBIAN_SNAPSHOT=20260831T204404Z
 ARG DEBIAN_SECURITY_SNAPSHOT=20260831T211327Z
 
-ENV GRADLEVERSION=8.14.5
+ENV GRADLEVERSION=8.14.8
 
 RUN echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/${DEBIAN_SNAPSHOT} bullseye main" > /etc/apt/sources.list \
     && echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian-security/${DEBIAN_SECURITY_SNAPSHOT} bullseye-security main" >> /etc/apt/sources.list
