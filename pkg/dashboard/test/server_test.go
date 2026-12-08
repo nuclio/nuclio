@@ -208,6 +208,73 @@ func (suite *functionTestSuite) TestGetAllRejectsMaliciousFunctionName() {
 	)
 }
 
+func (suite *functionTestSuite) TestGetAllWithIssuerNameWithoutProjectName() {
+	expectedStatusCode := http.StatusBadRequest
+
+	suite.sendRequest(
+		"GET",
+		"/api/functions",
+		map[string]string{
+			headers.FunctionNamespace: "test-namespace",
+			headers.IssuerName:        "issuer-a",
+		},
+		nil,
+		&expectedStatusCode,
+		nil,
+	)
+}
+
+func (suite *functionTestSuite) TestGetAllWithInvalidIssuerName() {
+	expectedStatusCode := http.StatusBadRequest
+
+	suite.sendRequest(
+		"GET",
+		"/api/functions",
+		map[string]string{
+			headers.FunctionNamespace: "test-namespace",
+			headers.ProjectName:       "proj",
+			headers.IssuerName:        "issuer-a,nuclio.io/project-name=other",
+		},
+		nil,
+		&expectedStatusCode,
+		nil,
+	)
+}
+
+func (suite *functionTestSuite) TestGetAllWithIssuerName() {
+	expectedStatusCode := http.StatusOK
+
+	verifyGetFunctions := func(getFunctionsOptions *platform.GetFunctionsOptions) bool {
+		suite.Require().Equal("test-namespace", getFunctionsOptions.Namespace)
+		suite.Require().Equal(
+			fmt.Sprintf("%s=proj,%s=issuer-a",
+				common.NuclioResourceLabelKeyProjectName,
+				common.NuclioResourceLabelKeyTrustedIssuer),
+			getFunctionsOptions.Labels)
+		return true
+	}
+
+	suite.mockPlatform.
+		On("GetFunctions", mock.Anything, mock.MatchedBy(verifyGetFunctions)).
+		Return([]platform.Function{}, nil).
+		Once()
+
+	suite.sendRequest(
+		"GET",
+		"/api/functions",
+		map[string]string{
+			headers.FunctionNamespace: "test-namespace",
+			headers.ProjectName:       "proj",
+			headers.IssuerName:        "issuer-a",
+		},
+		nil,
+		&expectedStatusCode,
+		"{}",
+	)
+
+	suite.mockPlatform.AssertExpectations(suite.T())
+}
+
 func (suite *functionTestSuite) TestGetByIDRejectsMaliciousFunctionName() {
 	// Same payload injected via URL path segment.
 	expectedStatusCode := http.StatusBadRequest
