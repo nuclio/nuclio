@@ -275,6 +275,104 @@ func (suite *functionTestSuite) TestGetAllWithIssuerName() {
 	suite.mockPlatform.AssertExpectations(suite.T())
 }
 
+func (suite *functionTestSuite) TestGetAllWithCounter() {
+	expectedStatusCode := http.StatusOK
+
+	for _, testCase := range []struct {
+		name             string
+		requestHeaders   map[string]string
+		functionCount    int
+		expectedLabels   string
+		expectedResponse string
+	}{
+		{
+			name:             "CounterAlone",
+			requestHeaders:   map[string]string{headers.GetResourceCountOnly: "true"},
+			functionCount:    2,
+			expectedResponse: `{"count": 2}`,
+		},
+		{
+			name:             "CounterWithNoFunctions",
+			requestHeaders:   map[string]string{headers.GetResourceCountOnly: "true"},
+			expectedResponse: `{"count": 0}`,
+		},
+		{
+			name: "CounterWithProjectAndIssuer",
+			requestHeaders: map[string]string{
+				headers.GetResourceCountOnly: "true",
+				headers.ProjectName:          "proj",
+				headers.IssuerName:           "issuer-a",
+			},
+			functionCount: 1,
+			expectedLabels: fmt.Sprintf("%s=proj,%s=issuer-a",
+				common.NuclioResourceLabelKeyProjectName,
+				common.NuclioResourceLabelKeyTrustedIssuer),
+			expectedResponse: `{"count": 1}`,
+		},
+		{
+			name:             "CounterNotTrueReturnsList",
+			requestHeaders:   map[string]string{headers.GetResourceCountOnly: "false"},
+			expectedResponse: `{}`,
+		},
+	} {
+		suite.Run(testCase.name, func() {
+			var returnedFunctions []platform.Function
+			for functionIndex := 0; functionIndex < testCase.functionCount; functionIndex++ {
+				returnedFunction := platform.AbstractFunction{}
+				returnedFunction.Config.Meta.Name = fmt.Sprintf("f%d", functionIndex)
+				returnedFunction.Config.Meta.Namespace = "test-namespace"
+				returnedFunctions = append(returnedFunctions, &returnedFunction)
+			}
+			if returnedFunctions == nil {
+				returnedFunctions = []platform.Function{}
+			}
+
+			verifyGetFunctions := func(getFunctionsOptions *platform.GetFunctionsOptions) bool {
+				return getFunctionsOptions.Namespace == "test-namespace" &&
+					getFunctionsOptions.Labels == testCase.expectedLabels
+			}
+
+			suite.mockPlatform.
+				On("GetFunctions", mock.Anything, mock.MatchedBy(verifyGetFunctions)).
+				Return(returnedFunctions, nil).
+				Once()
+
+			requestHeaders := map[string]string{headers.FunctionNamespace: "test-namespace"}
+			for key, value := range testCase.requestHeaders {
+				requestHeaders[key] = value
+			}
+
+			suite.sendRequest(
+				"GET",
+				"/api/functions",
+				requestHeaders,
+				nil,
+				&expectedStatusCode,
+				testCase.expectedResponse,
+			)
+
+			suite.mockPlatform.AssertExpectations(suite.T())
+		})
+	}
+}
+
+func (suite *functionTestSuite) TestGetAllWithCounterAndIssuerNameWithoutProjectName() {
+	expectedStatusCode := http.StatusBadRequest
+
+	suite.sendRequest(
+		"GET",
+		"/api/functions",
+		map[string]string{
+			headers.FunctionNamespace:    "test-namespace",
+			headers.GetResourceCountOnly: "true",
+			headers.IssuerName:           "issuer-a",
+		},
+		nil,
+		&expectedStatusCode,
+		nil,
+	)
+}
+
 func (suite *functionTestSuite) TestGetByIDRejectsMaliciousFunctionName() {
 	// Same payload injected via URL path segment.
 	expectedStatusCode := http.StatusBadRequest

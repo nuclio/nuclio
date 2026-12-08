@@ -65,23 +65,7 @@ func (fr *functionResource) GetAll(request *http.Request) (map[string]restful.At
 	ctx := request.Context()
 	response := map[string]restful.Attributes{}
 
-	// get namespace
-	namespace := fr.getNamespaceFromRequest(request)
-	if namespace == "" {
-		return nil, nuclio.NewErrBadRequest("Namespace must exist")
-	}
-
-	functionName := request.Header.Get(headers.FunctionName)
-	if functionName != "" {
-		if err := fr.validateFunctionName(functionName); err != nil {
-			return nil, errors.Wrap(err, "Failed to validate function name")
-		}
-	}
-	getFunctionOptions, err := fr.resolveGetFunctionOptionsFromRequest(request, functionName, false)
-	if err != nil {
-		return nil, errors.Wrap(err, "Failed to resolve get functions options")
-	}
-	functions, err := fr.getPlatform().GetFunctions(ctx, getFunctionOptions)
+	functions, err := fr.getFunctionsFromRequest(request)
 	if err != nil {
 		return nil, errors.Wrap(err, "Failed to get functions")
 	}
@@ -98,6 +82,20 @@ func (fr *functionResource) GetAll(request *http.Request) (map[string]restful.At
 	}
 
 	return response, nil
+}
+
+// GetCount returns the number of functions the list request would return, when asked for a count
+func (fr *functionResource) GetCount(request *http.Request) (int, bool, error) {
+	if !fr.headerValueIsTrue(request, headers.GetResourceCountOnly) {
+		return 0, false, nil
+	}
+
+	functions, err := fr.getFunctionsFromRequest(request)
+	if err != nil {
+		return 0, true, errors.Wrap(err, "Failed to get functions")
+	}
+
+	return len(functions), true, nil
 }
 
 // GetByID returns a specific function by id
@@ -732,6 +730,27 @@ func (fr *functionResource) resolveNamespace(request *http.Request, function *fu
 		return namespace
 	}
 	return function.Meta.Namespace
+}
+
+func (fr *functionResource) getFunctionsFromRequest(request *http.Request) ([]platform.Function, error) {
+	// get namespace
+	namespace := fr.getNamespaceFromRequest(request)
+	if namespace == "" {
+		return nil, nuclio.NewErrBadRequest("Namespace must exist")
+	}
+
+	functionName := request.Header.Get(headers.FunctionName)
+	if functionName != "" {
+		if err := fr.validateFunctionName(functionName); err != nil {
+			return nil, err
+		}
+	}
+	getFunctionOptions, err := fr.resolveGetFunctionOptionsFromRequest(request, functionName, false)
+	if err != nil {
+		return nil, err
+	}
+
+	return fr.getPlatform().GetFunctions(request.Context(), getFunctionOptions)
 }
 
 func (fr *functionResource) getFunction(request *http.Request, name string) (platform.Function, error) {

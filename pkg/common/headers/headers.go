@@ -35,6 +35,7 @@ const (
 	VerifyExternalRegistry              = "X-Nuclio-Verify-External-Registry"
 	AutofixFunctionConfiguration        = "X-Nuclio-Autofix-Function-Configuration"
 	IssuerName                          = "X-Nuclio-Issuer-Name"
+	GetResourceCountOnly                = "X-Nuclio-Counter"
 
 	// TargetFunctionName identifies the function an auth-proxy (authOnly mode) request targets,
 	// so a single DLX-side sidecar can resolve the right function's authentication config.

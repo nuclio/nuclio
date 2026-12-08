@@ -90,6 +90,10 @@ type Resource interface {
 	// GetAll returns all instances for resources with multiple instances
 	GetAll(request *http.Request) (map[string]Attributes, error)
 
+	// GetCount returns the number of instances a list request would return, and whether the
+	// request asked for a count at all
+	GetCount(request *http.Request) (count int, requested bool, err error)
+
 	// GetByID returns a specific instance by ID
 	GetByID(request *http.Request, id string) (Attributes, error)
 
@@ -193,6 +197,11 @@ func (ar *AbstractResource) OnAfterInitialize() error {
 // GetAll returns all instances for resources with multiple instances
 func (ar *AbstractResource) GetAll(request *http.Request) (map[string]Attributes, error) {
 	return nil, nil
+}
+
+// GetCount reports that no count was requested
+func (ar *AbstractResource) GetCount(_ *http.Request) (int, bool, error) {
+	return 0, false, nil
 }
 
 // GetByID return specific instance by ID
@@ -436,6 +445,17 @@ func (ar *AbstractResource) registerCustomRoutes() error {
 }
 
 func (ar *AbstractResource) handleGetList(responseWriter http.ResponseWriter, request *http.Request) {
+	count, requested, err := ar.Resource.GetCount(request)
+	if requested {
+		responseWriter.Header().Set("Content-Type", "application/json")
+		if ar.writeStatusCodeAndErrorReason(responseWriter, err, http.StatusOK) {
+			return
+		}
+
+		json.NewEncoder(responseWriter).Encode(map[string]int{"count": count}) // nolint: errcheck
+		return
+	}
+
 	encoder := ar.encoderFactory.NewEncoder(responseWriter, ar.name)
 
 	allResources, err := ar.Resource.GetAll(request)
