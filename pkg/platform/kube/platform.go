@@ -489,6 +489,10 @@ func (p *Platform) EnrichFunctionConfig(ctx context.Context, functionConfig *fun
 		return errors.Wrap(err, "Failed to enrich http trigger")
 	}
 
+	if err := p.enrichTrustedIssuerLabel(functionConfig); err != nil {
+		return errors.Wrap(err, "Failed to enrich trusted issuer label")
+	}
+
 	// enrich function tolerations
 	if functionConfig.Spec.Tolerations == nil && p.Config.Kube.DefaultFunctionTolerations != nil {
 		p.Logger.DebugWithCtx(ctx,
@@ -2190,6 +2194,35 @@ func (p *Platform) validateExternalAuthenticationIssuer(ctx context.Context, fun
 			projectName,
 			authConfig.ExternalIssuer))
 	}
+	return nil
+}
+
+// enrichTrustedIssuerLabel enriches the function's trusted issuer label based on the function's authentication mode
+func (p *Platform) enrichTrustedIssuerLabel(functionConfig *functionconfig.Config) error {
+	delete(functionConfig.Meta.Labels, common.NuclioResourceLabelKeyTrustedIssuer)
+
+	if !p.Config.IsFunctionAuthenticationEnabled() {
+		return nil
+	}
+
+	httpTrigger, err := functionconfig.GetHTTPTrigger(functionConfig.Spec.Triggers)
+	if err != nil {
+		// trusted issuers is only relevant to external authentication mode, which requires exactly one http trigger
+		return nil
+	}
+
+	authConfig, err := auth.FunctionAuthConfigFromAttributes(httpTrigger.Attributes, p.Config.Authentication.DefaultMode)
+	if err != nil {
+		return errors.Wrap(nuclio.WrapErrBadRequest(err), "Failed to resolve function authentication")
+	}
+	if authConfig.Mode != auth.AuthenticationModeExternal {
+		return nil
+	}
+
+	if functionConfig.Meta.Labels == nil {
+		functionConfig.Meta.Labels = map[string]string{}
+	}
+	functionConfig.Meta.Labels[common.NuclioResourceLabelKeyTrustedIssuer] = authConfig.ExternalIssuer
 	return nil
 }
 
