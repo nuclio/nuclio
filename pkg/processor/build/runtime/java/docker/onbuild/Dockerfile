@@ -21,7 +21,7 @@ FROM ${NUCLIO_DOCKER_REPO}/processor:${NUCLIO_DOCKER_IMAGE_TAG} as processor
 
 FROM ${NUCLIO_DOCKER_JAVA_OPENJDK} as user-handler-builder
 
-ENV GRADLEVERSION=9.7.1
+ENV GRADLEVERSION=9.9.3
 
 RUN apt-get update -qqy \
     && apt-get -s dist-upgrade | \
