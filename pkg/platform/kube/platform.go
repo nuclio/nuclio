@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -990,6 +991,40 @@ func (p *Platform) ListProjectStates(ctx context.Context,
 func (p *Platform) GetProjectState(ctx context.Context,
 	options *platform.GetProjectStateOptions) (*platform.Project2PCState, error) {
 	return p.projectsClient.GetState(ctx, options)
+}
+
+// GetProjectTrustedIssuers returns the names of the project's trusted issuers, which are the keys of the
+// project's issuer ConfigMap
+func (p *Platform) GetProjectTrustedIssuers(ctx context.Context,
+	options *platform.GetProjectTrustedIssuersOptions) ([]string, error) {
+
+	// picking an issuer is part of deploying a function, so whoever may create a function in the project may list them
+	permissionOptions := options.PermissionOptions
+	permissionOptions.RaiseForbidden = true
+	if _, err := p.QueryOPAFunctionPermissions(ctx,
+		options.Meta.Name,
+		"",
+		opaclient.ActionCreate,
+		&permissionOptions); err != nil {
+		return nil, errors.Wrap(err, "Failed to authorize listing trusted issuers")
+	}
+
+	configMapName := auth.IssuerConfigMapName(p.Config.Authentication.GetIssuerConfigMapPrefix(), options.Meta.Name)
+	configMap, err := p.consumer.KubeClientSet.GetConfigMap(ctx, options.Meta.Namespace, configMapName)
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return []string{}, nil
+		}
+		return nil, errors.Wrapf(err, "Failed to get issuer ConfigMap: %s", configMapName)
+	}
+
+	issuers := make([]string, 0, len(configMap.Data))
+	for issuerName := range configMap.Data {
+		issuers = append(issuers, issuerName)
+	}
+	sort.Strings(issuers)
+
+	return issuers, nil
 }
 
 // CreateAPIGateway creates and deploys a new api gateway

@@ -249,6 +249,13 @@ func (mp *Platform) GetProjectState(ctx context.Context,
 	return args.Get(0).(*platform.Project2PCState), args.Error(1)
 }
 
+// GetProjectTrustedIssuers returns the names of the project's trusted issuers
+func (mp *Platform) GetProjectTrustedIssuers(ctx context.Context,
+	options *platform.GetProjectTrustedIssuersOptions) ([]string, error) {
+	args := mp.Called(ctx, options)
+	return args.Get(0).([]string), args.Error(1)
+}
+
 // GetFunctionProject returns project instance for specific function
 func (mp *Platform) GetFunctionProject(ctx context.Context, functionConfig *functionconfig.Config) (platform.Project, error) {
 	args := mp.Called(ctx, functionConfig)
