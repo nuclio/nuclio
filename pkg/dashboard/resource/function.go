@@ -77,7 +77,10 @@ func (fr *functionResource) GetAll(request *http.Request) (map[string]restful.At
 			return nil, errors.Wrap(err, "Failed to validate function name")
 		}
 	}
-	getFunctionOptions := fr.resolveGetFunctionOptionsFromRequest(request, functionName, false)
+	getFunctionOptions, err := fr.resolveGetFunctionOptionsFromRequest(request, functionName, false)
+	if err != nil {
+		return nil, errors.Wrap(err, "Failed to resolve get functions options")
+	}
 	functions, err := fr.getPlatform().GetFunctions(ctx, getFunctionOptions)
 	if err != nil {
 		return nil, errors.Wrap(err, "Failed to get functions")
@@ -733,7 +736,10 @@ func (fr *functionResource) resolveNamespace(request *http.Request, function *fu
 
 func (fr *functionResource) getFunction(request *http.Request, name string) (platform.Function, error) {
 	ctx := request.Context()
-	getFunctionOptions := fr.resolveGetFunctionOptionsFromRequest(request, name, true)
+	getFunctionOptions, err := fr.resolveGetFunctionOptionsFromRequest(request, name, true)
+	if err != nil {
+		return nil, errors.Wrap(err, "Failed to resolve get functions options")
+	}
 	functions, err := fr.getPlatform().GetFunctions(ctx, getFunctionOptions)
 	if err != nil {
 		return nil, errors.Wrap(err, "Failed to get functions")
@@ -747,7 +753,7 @@ func (fr *functionResource) getFunction(request *http.Request, name string) (pla
 
 func (fr *functionResource) resolveGetFunctionOptionsFromRequest(request *http.Request,
 	functionName string,
-	raiseForbidden bool) *platform.GetFunctionsOptions {
+	raiseForbidden bool) (*platform.GetFunctionsOptions, error) {
 
 	ctx := request.Context()
 
@@ -769,7 +775,25 @@ func (fr *functionResource) resolveGetFunctionOptionsFromRequest(request *http.R
 		getFunctionsOptions.Labels = fmt.Sprintf("%s=%s", common.NuclioResourceLabelKeyProjectName,
 			projectNameFilter)
 	}
-	return getFunctionsOptions
+
+	// if the user wants to filter by trusted issuer, do that (scoped to a project)
+	if issuerName := request.Header.Get(headers.IssuerName); issuerName != "" {
+		if projectNameFilter == "" {
+			return nil, nuclio.NewErrBadRequest(fmt.Sprintf("Issuer name filter requires a project name header: %s",
+				headers.ProjectName))
+		}
+		if errs := validation.IsValidLabelValue(issuerName); len(errs) > 0 {
+			return nil, nuclio.NewErrBadRequest(fmt.Sprintf("Invalid issuer name '%s': %s",
+				issuerName,
+				strings.Join(errs, ", ")))
+		}
+		// add issuer name filter to the labels filter, alongside the project name filter (which is already set above)
+		getFunctionsOptions.Labels = fmt.Sprintf("%s,%s=%s",
+			getFunctionsOptions.Labels,
+			common.NuclioResourceLabelKeyTrustedIssuer,
+			issuerName)
+	}
+	return getFunctionsOptions, nil
 }
 
 func (fr *functionResource) processFunctionInfo(functionInfoInstance *functionInfo, projectName string) (
