@@ -1125,10 +1125,15 @@ func (pr *projectResource) requireTrustedLeaderOrigin(next http.Handler) http.Ha
 }
 
 func (pr *projectResource) getTrustedIssuers(request *http.Request) (*restful.CustomRouteFuncResponse, error) {
+	namespace := pr.getNamespaceFromRequest(request)
+	if namespace == "" {
+		return nil, nuclio.NewErrBadRequest("Namespace must exist")
+	}
+
 	issuers, err := pr.getPlatform().GetProjectTrustedIssuers(request.Context(), &platform.GetProjectTrustedIssuersOptions{
 		Meta: platform.ProjectMeta{
 			Name:      pr.GetRouterURLParam(request, "name"),
-			Namespace: pr.getNamespaceFromRequest(request),
+			Namespace: namespace,
 		},
 		PermissionOptions: pr.newPermissionOptions(request, true),
 	})
