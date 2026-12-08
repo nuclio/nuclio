@@ -34,6 +34,7 @@ const (
 	SkipSpecCleanup                     = "X-Nuclio-Skip-Spec-Cleanup"
 	VerifyExternalRegistry              = "X-Nuclio-Verify-External-Registry"
 	AutofixFunctionConfiguration        = "X-Nuclio-Autofix-Function-Configuration"
+	IssuerName                          = "X-Nuclio-Issuer-Name"
 
 	// TargetFunctionName identifies the function an auth-proxy (authOnly mode) request targets,
 	// so a single DLX-side sidecar can resolve the right function's authentication config.
