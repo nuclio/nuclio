@@ -999,13 +999,11 @@ func (p *Platform) GetProjectTrustedIssuers(ctx context.Context,
 	options *platform.GetProjectTrustedIssuersOptions) ([]string, error) {
 
 	// picking an issuer is part of deploying a function, so whoever may create a function in the project may list them
-	permissionOptions := options.PermissionOptions
-	permissionOptions.RaiseForbidden = true
 	if _, err := p.QueryOPAFunctionPermissions(ctx,
 		options.Meta.Name,
 		"",
 		opaclient.ActionCreate,
-		&permissionOptions); err != nil {
+		&options.PermissionOptions); err != nil {
 		return nil, errors.Wrap(err, "Failed to authorize listing trusted issuers")
 	}
 

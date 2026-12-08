@@ -422,6 +422,11 @@ func (suite *ProjectKubePlatformTestSuite) TestGetProjectTrustedIssuers() {
 					},
 					metav1.CreateOptions{})
 				suite.Require().NoError(err)
+
+				// the fake clientset is shared by all cases
+				defer suite.kubeClientSet.CoreV1().ConfigMaps(suite.Namespace).Delete(suite.ctx, //nolint:errcheck
+					auth.IssuerConfigMapName(suite.platform.Config.Authentication.GetIssuerConfigMapPrefix(), projectName),
+					metav1.DeleteOptions{})
 			}
 
 			suite.mockedOpaClient.
@@ -437,7 +442,8 @@ func (suite *ProjectKubePlatformTestSuite) TestGetProjectTrustedIssuers() {
 
 			issuers, err := suite.platform.GetProjectTrustedIssuers(suite.ctx,
 				&platform.GetProjectTrustedIssuersOptions{
-					Meta: platform.ProjectMeta{Name: projectName, Namespace: suite.Namespace},
+					Meta:              platform.ProjectMeta{Name: projectName, Namespace: suite.Namespace},
+					PermissionOptions: opaclient.PermissionOptions{RaiseForbidden: true},
 				})
 			if testCase.expectForbidden {
 				suite.Require().Error(err)
