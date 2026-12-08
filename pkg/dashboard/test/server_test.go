@@ -1436,6 +1436,47 @@ func (suite *projectTestSuite) TestGetDetailSuccessful() {
 	suite.mockPlatform.AssertExpectations(suite.T())
 }
 
+func (suite *projectTestSuite) TestGetTrustedIssuers() {
+	for _, testCase := range []struct {
+		name                 string
+		issuers              []string
+		expectedResponseBody string
+	}{
+		{
+			name:                 "Issuers",
+			issuers:              []string{"bank-customers", "partner-acme"},
+			expectedResponseBody: `{"issuers": ["bank-customers", "partner-acme"]}`,
+		},
+		{
+			name:                 "NoIssuers",
+			issuers:              []string{},
+			expectedResponseBody: `{"issuers": []}`,
+		},
+	} {
+		suite.Run(testCase.name, func() {
+			suite.mockPlatform.
+				On("GetProjectTrustedIssuers", mock.Anything, mock.MatchedBy(
+					func(options *platform.GetProjectTrustedIssuersOptions) bool {
+						return options.Meta.Name == "p1" &&
+							options.Meta.Namespace == "p1-namespace" &&
+							options.PermissionOptions.RaiseForbidden
+					})).
+				Return(testCase.issuers, nil).
+				Once()
+
+			expectedStatusCode := http.StatusOK
+			suite.sendRequest("GET",
+				"/api/projects/p1/trusted-issuers",
+				map[string]string{headers.ProjectNamespace: "p1-namespace"},
+				nil,
+				&expectedStatusCode,
+				testCase.expectedResponseBody)
+
+			suite.mockPlatform.AssertExpectations(suite.T())
+		})
+	}
+}
+
 func (suite *projectTestSuite) TestGetDetailNoNamespace() {
 	expectedStatusCode := http.StatusBadRequest
 	ecv := restful.NewErrorContainsVerifier(suite.logger, []string{"Namespace must exist"})
