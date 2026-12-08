@@ -269,6 +269,11 @@ func (pr *projectResource) GetCustomRoutes() ([]restful.CustomRoute, error) {
 			Method:    http.MethodDelete,
 			RouteFunc: pr.deleteProject,
 		},
+		{
+			Pattern:   "/{name}/trusted-issuers",
+			Method:    http.MethodGet,
+			RouteFunc: pr.getTrustedIssuers,
+		},
 	}, nil
 }
 
@@ -1117,6 +1122,28 @@ func (pr *projectResource) requireTrustedLeaderOrigin(next http.Handler) http.Ha
 		}
 		next.ServeHTTP(responseWriter, request)
 	})
+}
+
+func (pr *projectResource) getTrustedIssuers(request *http.Request) (*restful.CustomRouteFuncResponse, error) {
+	issuers, err := pr.getPlatform().GetProjectTrustedIssuers(request.Context(), &platform.GetProjectTrustedIssuersOptions{
+		Meta: platform.ProjectMeta{
+			Name:      pr.GetRouterURLParam(request, "name"),
+			Namespace: pr.getNamespaceFromRequest(request),
+		},
+		PermissionOptions: pr.newPermissionOptions(request, true),
+	})
+	if err != nil {
+		return nil, errors.Wrap(err, "Failed to get project trusted issuers")
+	}
+
+	return &restful.CustomRouteFuncResponse{
+		ResourceType: "trustedIssuers",
+		Single:       true,
+		StatusCode:   http.StatusOK,
+		Resources: map[string]restful.Attributes{
+			"trustedIssuers": {"issuers": issuers},
+		},
+	}, nil
 }
 
 // register the resource
