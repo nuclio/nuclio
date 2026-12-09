@@ -374,6 +374,88 @@ func (suite *ProjectKubePlatformTestSuite) TestCheckProjectAuthorizationInvokedF
 	}
 }
 
+func (suite *ProjectKubePlatformTestSuite) TestGetProjectTrustedIssuers() {
+	for _, testCase := range []struct {
+		name              string
+		configMapData     map[string]string // nil means the ConfigMap does not exist
+		permissionAllowed bool
+		expectedIssuers   []string
+		expectForbidden   bool
+	}{
+		{
+			name:              "IssuersSorted",
+			configMapData:     map[string]string{"partner-acme": "{}", "bank-customers": "{}"},
+			permissionAllowed: true,
+			expectedIssuers:   []string{"bank-customers", "partner-acme"},
+		},
+		{
+			name:              "NoIssuers",
+			configMapData:     map[string]string{},
+			permissionAllowed: true,
+			expectedIssuers:   []string{},
+		},
+		{
+			name:              "NoConfigMap",
+			permissionAllowed: true,
+			expectedIssuers:   []string{},
+		},
+		{
+			name:              "CallerWithoutDeployPermission",
+			configMapData:     map[string]string{"bank-customers": "{}"},
+			permissionAllowed: false,
+			expectForbidden:   true,
+		},
+	} {
+		suite.Run(testCase.name, func() {
+			projectName := "test-issuers-"
+
+			if testCase.configMapData != nil {
+				_, err := suite.kubeClientSet.CoreV1().ConfigMaps(suite.Namespace).Create(suite.ctx,
+					&v1.ConfigMap{
+						ObjectMeta: metav1.ObjectMeta{
+							Name: auth.IssuerConfigMapName(
+								suite.platform.Config.Authentication.GetIssuerConfigMapPrefix(),
+								projectName),
+							Namespace: suite.Namespace,
+						},
+						Data: testCase.configMapData,
+					},
+					metav1.CreateOptions{})
+				suite.Require().NoError(err)
+
+				// the fake clientset is shared by all cases
+				defer suite.kubeClientSet.CoreV1().ConfigMaps(suite.Namespace).Delete(suite.ctx, //nolint:errcheck
+					auth.IssuerConfigMapName(suite.platform.Config.Authentication.GetIssuerConfigMapPrefix(), projectName),
+					metav1.DeleteOptions{})
+			}
+
+			suite.mockedOpaClient.
+				On("QueryPermissions",
+					fmt.Sprintf("/projects/%s/functions/*", projectName),
+					opaclient.ActionCreate,
+					mock.MatchedBy(func(options *opaclient.PermissionOptions) bool {
+						return options.RaiseForbidden
+					})).
+				Return(testCase.permissionAllowed, nil).
+				Once()
+			defer suite.mockedOpaClient.AssertExpectations(suite.T())
+
+			issuers, err := suite.platform.GetProjectTrustedIssuers(suite.ctx,
+				&platform.GetProjectTrustedIssuersOptions{
+					Meta:              platform.ProjectMeta{Name: projectName, Namespace: suite.Namespace},
+					PermissionOptions: opaclient.PermissionOptions{RaiseForbidden: true},
+				})
+			if testCase.expectForbidden {
+				suite.Require().Error(err)
+				suite.Require().Nil(issuers)
+				return
+			}
+			suite.Require().NoError(err)
+			suite.Require().Equal(testCase.expectedIssuers, issuers)
+		})
+	}
+}
+
 type FunctionKubePlatformTestSuite struct {
 	KubePlatformTestSuite
 }
