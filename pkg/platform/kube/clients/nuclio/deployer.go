@@ -23,6 +23,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nuclio/nuclio/pkg/auth"
 	"github.com/nuclio/nuclio/pkg/common"
 	"github.com/nuclio/nuclio/pkg/functionconfig"
 	"github.com/nuclio/nuclio/pkg/platform"
@@ -31,6 +32,7 @@ import (
 
 	"github.com/nuclio/errors"
 	"github.com/nuclio/logger"
+	"github.com/nuclio/nuclio-sdk-go"
 	"k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/wait"
@@ -171,9 +173,14 @@ func (d *Deployer) populateFunction(functionConfig *functionconfig.Config,
 	functionInstance.Namespace = functionConfig.Meta.Namespace
 	functionInstance.Annotations = functionConfig.Meta.Annotations
 
-	// set labels only on function creation (never on update)
+	// set labels only on function creation (never on update), except the trusted issuer label
 	if !functionExisted {
 		functionInstance.Labels = functionConfig.Meta.Labels
+	}
+
+	// trusted issuer label is set on every deploy, because it follows the function's authentication mode
+	if err := d.populateTrustedIssuerLabel(functionConfig, functionInstance); err != nil {
+		return errors.Wrap(err, "Failed to populate trusted issuer label")
 	}
 
 	// set alias as "latest" for now
@@ -335,4 +342,35 @@ func waitForFunctionReadiness(ctx context.Context,
 	}
 
 	return function, wait.PollUntilContextCancel(ctx, 250*time.Millisecond, true, conditionFunc)
+}
+
+// populateTrustedIssuerLabel sets the trusted issuer label on the function from its authentication mode, replacing any
+// stored or user-supplied value. Unlike the other labels it can change after creation.
+func (d *Deployer) populateTrustedIssuerLabel(functionConfig *functionconfig.Config,
+	functionInstance *nuclioio.NuclioFunction) error {
+
+	delete(functionInstance.Labels, common.NuclioResourceLabelKeyTrustedIssuer)
+
+	platformConfig := d.platform.GetConfig()
+	if !platformConfig.IsFunctionAuthenticationEnabled() {
+		return nil
+	}
+
+	httpTrigger, err := functionconfig.GetHTTPTrigger(functionConfig.Spec.Triggers)
+	if err != nil {
+		// trusted issuers is only relevant to external authentication mode, which requires exactly one http trigger
+		return nil
+	}
+
+	authConfig, err := auth.FunctionAuthConfigFromAttributes(httpTrigger.Attributes,
+		auth.AuthenticationModeExternal)
+	if err != nil {
+		return errors.Wrap(nuclio.WrapErrBadRequest(err), "Failed to resolve function authentication")
+	}
+
+	if functionInstance.Labels == nil {
+		functionInstance.Labels = map[string]string{}
+	}
+	functionInstance.Labels[common.NuclioResourceLabelKeyTrustedIssuer] = authConfig.ExternalIssuer
+	return nil
 }
