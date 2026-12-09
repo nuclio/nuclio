@@ -154,27 +154,7 @@ func (suite *DeployerTestSuite) TestPopulateFunctionTrustedIssuerLabel() {
 			deployer := suite.newDeployer(testCase.functionAuthenticationEnabled)
 
 			functionInstance := &nuclioio.NuclioFunction{ObjectMeta: metav1.ObjectMeta{Labels: testCase.storedLabels}}
-			functionConfig := &functionconfig.Config{
-				Meta: functionconfig.Meta{
-					Name:      "func",
-					Namespace: "namespace",
-					Labels:    map[string]string{"user-label": "value"},
-				},
-				Spec: functionconfig.Spec{
-					Triggers: map[string]functionconfig.Trigger{
-						"http": {
-							Kind: "http",
-							Attributes: map[string]interface{}{
-								auth.AttributeAuthenticationMode: string(testCase.authenticationMode),
-								auth.AttributeAuthentication: map[string]interface{}{
-									auth.AttributeExternal: map[string]interface{}{auth.AttributeIssuer: issuerName},
-								},
-							},
-						},
-					},
-				},
-			}
-
+			functionConfig := suite.getTestFunctionConfig(testCase.authenticationMode, issuerName)
 			err := deployer.populateFunction(functionConfig,
 				&functionconfig.Status{State: functionconfig.FunctionStateWaitingForResourceConfiguration},
 				functionInstance,
@@ -196,6 +176,34 @@ func (suite *DeployerTestSuite) newDeployer(functionAuthenticationEnabled bool) 
 		},
 	})
 	return &Deployer{platform: platformMock}
+}
+
+func (suite *DeployerTestSuite) getTestFunctionConfig(authMode auth.AuthenticationMode, issuerName string) *functionconfig.Config {
+	testConfig := &functionconfig.Config{
+		Meta: functionconfig.Meta{
+			Name:      "func",
+			Namespace: "namespace",
+			Labels:    map[string]string{"user-label": "value"},
+		},
+		Spec: functionconfig.Spec{
+			Triggers: map[string]functionconfig.Trigger{
+				"http": {
+					Kind: "http",
+					Attributes: map[string]interface{}{
+						auth.AttributeAuthenticationMode: string(authMode),
+					},
+				},
+			},
+		},
+	}
+
+	if authMode == auth.AuthenticationModeExternal {
+		testConfig.Spec.Triggers["http"].Attributes[auth.AttributeAuthentication] = map[string]interface{}{
+			auth.AttributeExternal: map[string]interface{}{auth.AttributeIssuer: issuerName},
+		}
+	}
+
+	return testConfig
 }
 
 func TestDeployerTestSuite(t *testing.T) {

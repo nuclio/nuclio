@@ -368,6 +368,11 @@ func (d *Deployer) populateTrustedIssuerLabel(functionConfig *functionconfig.Con
 		return errors.Wrap(nuclio.WrapErrBadRequest(err), "Failed to resolve function authentication")
 	}
 
+	// if the function is not in external mode, no label is needed
+	if authConfig.Mode != auth.AuthenticationModeExternal {
+		return nil
+	}
+
 	if functionInstance.Labels == nil {
 		functionInstance.Labels = map[string]string{}
 	}
