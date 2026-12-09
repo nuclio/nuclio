@@ -287,21 +287,21 @@ func (suite *functionTestSuite) TestGetAllWithCounter() {
 	}{
 		{
 			name:             "CounterAlone",
-			requestHeaders:   map[string]string{headers.GetResourceCountOnly: "true"},
+			requestHeaders:   map[string]string{headers.Counter: "true"},
 			functionCount:    2,
 			expectedResponse: `{"count": 2}`,
 		},
 		{
 			name:             "CounterWithNoFunctions",
-			requestHeaders:   map[string]string{headers.GetResourceCountOnly: "true"},
+			requestHeaders:   map[string]string{headers.Counter: "true"},
 			expectedResponse: `{"count": 0}`,
 		},
 		{
 			name: "CounterWithProjectAndIssuer",
 			requestHeaders: map[string]string{
-				headers.GetResourceCountOnly: "true",
-				headers.ProjectName:          "proj",
-				headers.IssuerName:           "issuer-a",
+				headers.Counter:     "true",
+				headers.ProjectName: "proj",
+				headers.IssuerName:  "issuer-a",
 			},
 			functionCount: 1,
 			expectedLabels: fmt.Sprintf("%s=proj,%s=issuer-a",
@@ -311,7 +311,7 @@ func (suite *functionTestSuite) TestGetAllWithCounter() {
 		},
 		{
 			name:             "CounterNotTrueReturnsList",
-			requestHeaders:   map[string]string{headers.GetResourceCountOnly: "false"},
+			requestHeaders:   map[string]string{headers.Counter: "false"},
 			expectedResponse: `{}`,
 		},
 	} {
@@ -363,9 +363,9 @@ func (suite *functionTestSuite) TestGetAllWithCounterAndIssuerNameWithoutProject
 		"GET",
 		"/api/functions",
 		map[string]string{
-			headers.FunctionNamespace:    "test-namespace",
-			headers.GetResourceCountOnly: "true",
-			headers.IssuerName:           "issuer-a",
+			headers.FunctionNamespace: "test-namespace",
+			headers.Counter:           "true",
+			headers.IssuerName:        "issuer-a",
 		},
 		nil,
 		&expectedStatusCode,

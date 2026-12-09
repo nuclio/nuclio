@@ -84,9 +84,11 @@ func (fr *functionResource) GetAll(request *http.Request) (map[string]restful.At
 	return response, nil
 }
 
-// GetCount returns the number of functions the list request would return, when asked for a count
+// GetCount returns the number of functions the list request would return.
+// The bool reports whether the request asked for a count (the counter header is set). When it is false,
+// the count is meaningless and the normal list is returned.
 func (fr *functionResource) GetCount(request *http.Request) (int, bool, error) {
-	if !fr.headerValueIsTrue(request, headers.GetResourceCountOnly) {
+	if !fr.headerValueIsTrue(request, headers.Counter) {
 		return 0, false, nil
 	}
 
