@@ -2136,11 +2136,13 @@ func (lc *lazyClient) getFunctionLabels(function *nuclioio.NuclioFunction) label
 
 	for labelKey, labelValue := range function.Labels {
 
-		// migration labels are platform bookkeeping on the CRD. They must not reach the rendered resources:
-		// this label set becomes the Service's selector and, on create, the pod template's labels, but the
-		// update path rewrites the Service selector without rewriting the pod labels - so a label added to
-		// an existing function would leave the Service selecting no pods at all
-		if strings.HasPrefix(labelKey, common.NuclioLabelKeyMigrationPrefix) {
+		// CRD-only labels (migration labels and the trusted issuer label) are platform bookkeeping on the CRD.
+		// They must not reach the rendered resources: this label set becomes the Service's selector and, on
+		// create, the pod template's labels, but the update path rewrites the Service selector without
+		// rewriting the pod labels - so a label added to an existing function would leave the Service
+		// selecting no pods at all. The trusted issuer label is such a label: it only serves listing functions
+		// by issuer, and it can be added, changed or removed when the function's authentication changes.
+		if isCRDOnlyLabel(labelKey) {
 			continue
 		}
 		result[labelKey] = labelValue
@@ -2151,6 +2153,12 @@ func (lc *lazyClient) getFunctionLabels(function *nuclioio.NuclioFunction) label
 	}
 
 	return result
+}
+
+// isCRDOnlyLabel reports whether a function label is platform bookkeeping that stays on the CRD only
+func isCRDOnlyLabel(labelKey string) bool {
+	return strings.HasPrefix(labelKey, common.NuclioLabelKeyMigrationPrefix) ||
+		labelKey == common.NuclioResourceLabelKeyTrustedIssuer
 }
 
 // addDefaultFunctionPodLabels adds the platform default pod labels to the deployment's pod template, except those whose

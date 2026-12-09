@@ -695,6 +695,40 @@ func (suite *lazyTestSuite) TestGetFunctionLabelsStripsMigrationLabels() {
 	}
 }
 
+// TestGetFunctionLabelsStripsTrustedIssuerLabel pins that the trusted issuer label stays on the function CRD and
+// never reaches the rendered resources, so a change of the function's issuer can't leave the service selecting no pods.
+func (suite *lazyTestSuite) TestGetFunctionLabelsStripsTrustedIssuerLabel() {
+	functionInstance := &nuclioio.NuclioFunction{}
+	functionInstance.Name = "func"
+	functionInstance.Labels = map[string]string{
+		common.NuclioResourceLabelKeyProjectName:   "some-project",
+		common.NuclioResourceLabelKeyTrustedIssuer: "some-issuer",
+	}
+
+	functionLabels := suite.client.getFunctionLabels(functionInstance)
+
+	suite.Require().Equal("some-project", functionLabels[common.NuclioResourceLabelKeyProjectName])
+	suite.Require().NotContains(functionLabels, common.NuclioResourceLabelKeyTrustedIssuer)
+}
+
+// TestIsCRDOnlyLabel verifies which function labels are kept on the CRD only.
+func (suite *lazyTestSuite) TestIsCRDOnlyLabel() {
+	for _, testCase := range []struct {
+		name     string
+		labelKey string
+		expected bool
+	}{
+		{name: "migration label", labelKey: common.NuclioLabelKeyMigrationPrefix + "something", expected: true},
+		{name: "trusted issuer label", labelKey: common.NuclioResourceLabelKeyTrustedIssuer, expected: true},
+		{name: "project name label", labelKey: common.NuclioResourceLabelKeyProjectName, expected: false},
+		{name: "user label", labelKey: "my-label", expected: false},
+	} {
+		suite.Run(testCase.name, func() {
+			suite.Require().Equal(testCase.expected, isCRDOnlyLabel(testCase.labelKey))
+		})
+	}
+}
+
 // TestInjectAuthProxySidecar verifies the auth-proxy sidecar is appended with the expected image/args/ports,
 // and that the config-restore env var is only set for basicAuth mode (api/browser have no credentials to
 // restore).
