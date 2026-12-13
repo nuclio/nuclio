@@ -35,6 +35,7 @@ import (
 	"github.com/nuclio/nuclio/pkg/common/headers"
 	"github.com/nuclio/nuclio/pkg/functionconfig"
 	"github.com/nuclio/nuclio/pkg/platform/abstract"
+	platformkube "github.com/nuclio/nuclio/pkg/platform/kube"
 	nuclioio "github.com/nuclio/nuclio/pkg/platform/kube/apis/nuclio.io/v1beta1"
 	"github.com/nuclio/nuclio/pkg/platform/kube/clients/kube"
 	nuclioiofake "github.com/nuclio/nuclio/pkg/platform/kube/clients/nuclio/clientset/versioned/fake"
@@ -3115,6 +3116,130 @@ func (suite *lazyTestSuite) TestDeploymentReadinessTimeoutAnnotationOnUpdate() {
 	suite.Require().NoError(err)
 
 	suite.Require().Equal("500", updatedDeployment.Annotations[common.NuclioAnnotationKeyReadinessTimeoutSeconds])
+}
+
+func (suite *lazyTestSuite) TestWaitFunctionDeploymentReadinessRollout() {
+	one := int32(1)
+	zero := int32(0)
+
+	for _, testCase := range []struct {
+		name          string
+		generation    int64
+		replicas      *int32
+		status        appsv1.DeploymentStatus
+		expectedReady bool
+	}{
+		{
+			name:       "oldPodKeepsDeploymentAvailableWhileNewPodStarts",
+			generation: 2,
+			replicas:   &one,
+			status: appsv1.DeploymentStatus{
+				ObservedGeneration: 2,
+				Replicas:           2,
+				UpdatedReplicas:    1,
+				AvailableReplicas:  1,
+			},
+		},
+		{
+			name:       "oldPodStillRunningAfterNewPodIsAvailable",
+			generation: 2,
+			replicas:   &one,
+			status: appsv1.DeploymentStatus{
+				ObservedGeneration: 2,
+				Replicas:           2,
+				UpdatedReplicas:    1,
+				AvailableReplicas:  2,
+			},
+		},
+		{
+			name:       "generationNotObservedYet",
+			generation: 2,
+			replicas:   &one,
+			status: appsv1.DeploymentStatus{
+				ObservedGeneration: 1,
+				Replicas:           1,
+				UpdatedReplicas:    1,
+				AvailableReplicas:  1,
+			},
+		},
+		{
+			name:       "rolloutComplete",
+			generation: 2,
+			replicas:   &one,
+			status: appsv1.DeploymentStatus{
+				ObservedGeneration: 2,
+				Replicas:           1,
+				UpdatedReplicas:    1,
+				AvailableReplicas:  1,
+			},
+			expectedReady: true,
+		},
+		{
+			name:       "replicasUnsetDefaultsToOne",
+			generation: 1,
+			status: appsv1.DeploymentStatus{
+				ObservedGeneration: 1,
+				Replicas:           1,
+				UpdatedReplicas:    1,
+				AvailableReplicas:  1,
+			},
+			expectedReady: true,
+		},
+		{
+			name:       "scaledToZero",
+			generation: 3,
+			replicas:   &zero,
+			status: appsv1.DeploymentStatus{
+				ObservedGeneration: 3,
+			},
+			expectedReady: true,
+		},
+	} {
+		suite.Run(testCase.name, func() {
+			functionInstance := &nuclioio.NuclioFunction{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "rollout-function",
+					Namespace: "test-namespace",
+				},
+			}
+
+			testCase.status.Conditions = []appsv1.DeploymentCondition{
+				{
+					Type:   appsv1.DeploymentAvailable,
+					Status: v1.ConditionTrue,
+					Reason: "MinimumReplicasAvailable",
+				},
+			}
+			deployment := &appsv1.Deployment{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:       platformkube.DeploymentNameFromFunctionName(functionInstance.Name),
+					Namespace:  functionInstance.Namespace,
+					Generation: testCase.generation,
+				},
+				Spec:   appsv1.DeploymentSpec{Replicas: testCase.replicas},
+				Status: testCase.status,
+			}
+			_, err := suite.kubeClientSet.AppsV1().
+				Deployments(functionInstance.Namespace).
+				Create(suite.ctx, deployment, metav1.CreateOptions{})
+			suite.Require().NoError(err)
+			defer func() {
+				err := suite.kubeClientSet.AppsV1().
+					Deployments(functionInstance.Namespace).
+					Delete(suite.ctx, deployment.Name, metav1.DeleteOptions{})
+				suite.Require().NoError(err)
+			}()
+
+			state, err := suite.client.waitFunctionDeploymentReadiness(suite.ctx, functionInstance, time.Now())
+			if testCase.expectedReady {
+				suite.Require().NoError(err)
+				suite.Require().Equal(functionconfig.FunctionStateReady, state)
+			} else {
+				suite.Require().Error(err)
+				suite.Require().Empty(state)
+			}
+		})
+	}
 }
 
 func TestLazyTestSuite(t *testing.T) {

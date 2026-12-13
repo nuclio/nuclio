@@ -667,11 +667,23 @@ func (lc *lazyClient) waitFunctionDeploymentReadiness(ctx context.Context,
 			available := deploymentCondition.Status == v1.ConditionTrue
 
 			if available && functionDeployment.Status.UnavailableReplicas == 0 {
+
+				// during a rolling update, pods of the previous revision keep the deployment available,
+				// so make sure the new revision has fully replaced them
+				rolloutIncompleteReason := resolveDeploymentRolloutIncompleteReason(functionDeployment)
+				if rolloutIncompleteReason == "" {
+					lc.logger.DebugWithCtx(ctx,
+						"Deployment is available",
+						"reason", deploymentCondition.Reason,
+						"functionName", function.Name)
+					return functionconfig.FunctionStateReady, nil
+				}
+
 				lc.logger.DebugWithCtx(ctx,
-					"Deployment is available",
-					"reason", deploymentCondition.Reason,
+					"Deployment rollout is not complete yet",
+					"reason", rolloutIncompleteReason,
 					"functionName", function.Name)
-				return functionconfig.FunctionStateReady, nil
+				break
 			}
 
 			lc.logger.DebugWithCtx(ctx,
@@ -705,6 +717,35 @@ func (lc *lazyClient) waitFunctionDeploymentReadiness(ctx context.Context,
 	}
 
 	return "", errors.New("Function deployment is not ready yet")
+}
+
+// resolveDeploymentRolloutIncompleteReason returns why the deployment's latest revision is not yet the only one
+// serving, or an empty string once the rollout is complete
+func resolveDeploymentRolloutIncompleteReason(deployment *appsv1.Deployment) string {
+	desiredReplicas := int32(1)
+	if deployment.Spec.Replicas != nil {
+		desiredReplicas = *deployment.Spec.Replicas
+	}
+
+	switch {
+	case deployment.Status.ObservedGeneration < deployment.Generation:
+		return fmt.Sprintf("Deployment generation %d was not observed yet (observed: %d)",
+			deployment.Generation,
+			deployment.Status.ObservedGeneration)
+	case deployment.Status.UpdatedReplicas != desiredReplicas:
+		return fmt.Sprintf("Updated replicas: %d, desired: %d",
+			deployment.Status.UpdatedReplicas,
+			desiredReplicas)
+	case deployment.Status.Replicas != deployment.Status.UpdatedReplicas:
+		return fmt.Sprintf("Replicas of a previous revision are still running. Replicas: %d, updated: %d",
+			deployment.Status.Replicas,
+			deployment.Status.UpdatedReplicas)
+	case deployment.Status.AvailableReplicas != deployment.Status.UpdatedReplicas:
+		return fmt.Sprintf("Updated replicas are not all available. Available: %d, updated: %d",
+			deployment.Status.AvailableReplicas,
+			deployment.Status.UpdatedReplicas)
+	}
+	return ""
 }
 
 // getFunctionDeployment returns function's deployment
