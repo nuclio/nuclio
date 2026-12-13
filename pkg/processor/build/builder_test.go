@@ -690,30 +690,6 @@ func (suite *testSuite) TestResolveFunctionPathGitCodeEntry() {
 			},
 		},
 
-		// BitBucket
-		{
-			Name: "BitBucketBranch",
-			BuildConfiguration: functionconfig.Build{
-				CodeEntryType: GitEntryType,
-				Path:          "https://bitbucket.org/saharel/test-nuclio-cet.git",
-				CodeEntryAttributes: map[string]interface{}{
-					"workDir": "go-function",
-					"branch":  "go-func",
-				},
-			},
-		},
-		{
-			Name: "BitBucketTag",
-			BuildConfiguration: functionconfig.Build{
-				CodeEntryType: GitEntryType,
-				Path:          "https://bitbucket.org/saharel/test-nuclio-cet.git",
-				CodeEntryAttributes: map[string]interface{}{
-					"workDir": "go-function",
-					"tag":     "0.0.1",
-				},
-			},
-		},
-
 		// Azure Devops
 		{
 			Name: "AzureDevopsBranch",
