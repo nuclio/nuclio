@@ -1047,7 +1047,8 @@ func (p *Platform) CreateAPIGateway(ctx context.Context,
 	if err := p.validateAPIGatewayConfig(ctx,
 		createAPIGatewayOptions.APIGatewayConfig,
 		createAPIGatewayOptions.ValidateFunctionsExistence,
-		nil); err != nil {
+		nil,
+		&permissionOptions); err != nil {
 		return errors.Wrap(err, "Failed to validate and enrich an API gateway")
 	}
 
@@ -1133,7 +1134,8 @@ func (p *Platform) UpdateAPIGateway(ctx context.Context, updateAPIGatewayOptions
 	if err := p.validateAPIGatewayConfig(ctx,
 		updateAPIGatewayOptions.APIGatewayConfig,
 		updateAPIGatewayOptions.ValidateFunctionsExistence,
-		apiGateway); err != nil {
+		apiGateway,
+		&permissionOptions); err != nil {
 		return errors.Wrap(err, "Failed to validate api gateway")
 	}
 	// scrub api gateway config
@@ -2098,7 +2100,8 @@ func (p *Platform) validateAPIGatewayMeta(platformAPIGatewayMeta *platform.APIGa
 func (p *Platform) validateAPIGatewayConfig(ctx context.Context,
 	apiGateway *platform.APIGatewayConfig,
 	validateFunctionsExistence bool,
-	existingAPIGateway *nuclioio.NuclioAPIGateway) error {
+	existingAPIGateway *nuclioio.NuclioAPIGateway,
+	permissionOptions *opaclient.PermissionOptions) error {
 
 	// general validations
 	if apiGateway.Spec.Name != apiGateway.Meta.Name {
@@ -2140,8 +2143,15 @@ func (p *Platform) validateAPIGatewayConfig(ctx context.Context,
 	}
 
 	// get upstream functions for validating functions existence
-	if _, err := p.getAPIGatewayUpstreamFunctions(ctx, apiGateway, validateFunctionsExistence); err != nil {
+	upstreamFunctions, err := p.getAPIGatewayUpstreamFunctions(ctx, apiGateway, validateFunctionsExistence)
+	if err != nil {
 		return errors.Wrap(err, "Failed to get api gateway upstream functions")
+	}
+
+	if permissionOptions != nil {
+		if err := p.authorizeAPIGatewayUpstreamFunctions(ctx, upstreamFunctions, permissionOptions); err != nil {
+			return errors.Wrap(err, "Failed to authorize api gateway upstream functions")
+		}
 	}
 
 	// ingresses
@@ -2882,6 +2892,12 @@ func (p *Platform) getAPIGatewayUpstreamFunctions(ctx context.Context,
 				return nil
 			}
 
+			if function.Labels[common.NuclioResourceLabelKeyProjectName] !=
+				apiGateway.Meta.Labels[common.NuclioResourceLabelKeyProjectName] {
+				return nuclio.NewErrBadRequest(fmt.Sprintf("Function does not belong to the api gateway project; function: %s",
+					upstream.NuclioFunction.Name))
+			}
+
 			functionInstance, err := nuclioclient.NewFunction(p.Logger, p, function, p.consumer)
 			if err != nil {
 				return errors.Wrap(err, "Failed to initialize function")
@@ -2898,6 +2914,25 @@ func (p *Platform) getAPIGatewayUpstreamFunctions(ctx context.Context,
 		return nil, errors.Wrap(err, "Failed to get upstream functions")
 	}
 	return upstreamFunctions, nil
+}
+
+// authorizeAPIGatewayUpstreamFunctions verifies the caller may read each function the api gateway routes to
+func (p *Platform) authorizeAPIGatewayUpstreamFunctions(ctx context.Context,
+	upstreamFunctions []platform.Function,
+	permissionOptions *opaclient.PermissionOptions) error {
+
+	for _, upstreamFunction := range upstreamFunctions {
+		functionConfig := upstreamFunction.GetConfig()
+		if _, err := p.QueryOPAFunctionPermissions(ctx,
+			functionConfig.Meta.Labels[common.NuclioResourceLabelKeyProjectName],
+			functionConfig.Meta.Name,
+			opaclient.ActionRead,
+			permissionOptions); err != nil {
+			return errors.Wrapf(err, "Failed to authorize upstream function %s", functionConfig.Meta.Name)
+		}
+	}
+
+	return nil
 }
 
 func (p *Platform) getProjectCacheKey(projectMeta platform.ProjectMeta, owner string) string {

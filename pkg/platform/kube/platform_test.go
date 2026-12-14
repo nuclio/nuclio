@@ -3908,6 +3908,7 @@ func (suite *APIGatewayKubePlatformTestSuite) TestAPIGatewayEnrichmentAndValidat
 			// run validation
 			err := suite.platform.validateAPIGatewayConfig(suite.ctx, testCase.apiGatewayConfig,
 				testCase.validateFunctionsExistence,
+				nil,
 				nil)
 			if testCase.validationError != "" {
 				suite.Require().Error(err)
@@ -4052,7 +4053,7 @@ func (suite *APIGatewayKubePlatformTestSuite) TestValidateAPIGatewayConfigProjec
 				On("Get", suite.ctx, "default-func-name", metav1.GetOptions{}).
 				Return(nil, &apierrors.StatusError{ErrStatus: metav1.Status{Reason: metav1.StatusReasonNotFound}})
 
-			err := suite.platform.validateAPIGatewayConfig(suite.ctx, &apiGatewayConfig, false, testCase.existingAPIGateway)
+			err := suite.platform.validateAPIGatewayConfig(suite.ctx, &apiGatewayConfig, false, testCase.existingAPIGateway, nil)
 			if testCase.expectedError != "" {
 				suite.Require().Error(err)
 				suite.Require().Equal(testCase.expectedError, errors.RootCause(err).Error())
