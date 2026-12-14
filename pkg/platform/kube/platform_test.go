@@ -3487,6 +3487,13 @@ func (suite *FunctionEventKubePlatformTestSuite) TestDeleteFunctionEventPermissi
 	}
 }
 
+const (
+	upstreamGatewayProject = "gateway-project"
+	upstreamOtherProject   = "other-project"
+	upstreamGatewayName    = "gw-a"
+	upstreamFunctionName   = "upstream-fn"
+)
+
 type APIGatewayKubePlatformTestSuite struct {
 	KubePlatformTestSuite
 }
@@ -3901,6 +3908,7 @@ func (suite *APIGatewayKubePlatformTestSuite) TestAPIGatewayEnrichmentAndValidat
 			// run validation
 			err := suite.platform.validateAPIGatewayConfig(suite.ctx, testCase.apiGatewayConfig,
 				testCase.validateFunctionsExistence,
+				nil,
 				nil)
 			if testCase.validationError != "" {
 				suite.Require().Error(err)
@@ -3917,6 +3925,22 @@ func (suite *APIGatewayKubePlatformTestSuite) TestAPIGatewayEnrichmentAndValidat
 		})
 	}
 	suite.mockedPlatform.AssertExpectations(suite.T())
+}
+
+func (suite *APIGatewayKubePlatformTestSuite) TestGetAPIGatewayUpstreamFunctionsProject() {
+	// API GW config with upstream function from a different project than the gateway project:
+	// The API configured with upstreamOtherProject, while the gateway project is upstreamGatewayProject.
+	// This should fail validation.
+	defer suite.ResetCRDMocks()
+
+	apiGatewayConfig := suite.compileUpstreamGatewayConfig()
+	suite.mockUpstreamFunction(upstreamOtherProject)
+
+	upstreamFunctions, err := suite.platform.getAPIGatewayUpstreamFunctions(suite.ctx, apiGatewayConfig, true)
+
+	suite.Require().Error(err, "Upstream function project must match the gateway project")
+	suite.Require().Contains(errors.RootCause(err).Error(), "Upstream function not found in project")
+	suite.Require().Empty(upstreamFunctions)
 }
 
 func (suite *APIGatewayKubePlatformTestSuite) TestValidateAPIGatewayConfigProjectSyncStatus() {
@@ -4030,7 +4054,7 @@ func (suite *APIGatewayKubePlatformTestSuite) TestValidateAPIGatewayConfigProjec
 				On("Get", suite.ctx, "default-func-name", metav1.GetOptions{}).
 				Return(nil, &apierrors.StatusError{ErrStatus: metav1.Status{Reason: metav1.StatusReasonNotFound}})
 
-			err := suite.platform.validateAPIGatewayConfig(suite.ctx, &apiGatewayConfig, false, testCase.existingAPIGateway)
+			err := suite.platform.validateAPIGatewayConfig(suite.ctx, &apiGatewayConfig, false, testCase.existingAPIGateway, nil)
 			if testCase.expectedError != "" {
 				suite.Require().Error(err)
 				suite.Require().Equal(testCase.expectedError, errors.RootCause(err).Error())
@@ -4445,6 +4469,118 @@ func (suite *APIGatewayKubePlatformTestSuite) TestUpdateAPIGatewayPermissions() 
 	}
 }
 
+func (suite *APIGatewayKubePlatformTestSuite) TestCreateAPIGatewayWhenFunctionInDifferentProject() {
+	// API GW config with upstream function from a different project than the gateway project:
+	// The API configured with upstreamOtherProject, while the gateway project is upstreamGatewayProject.
+	// This should fail validation.
+
+	defer suite.ResetCRDMocks()
+	suite.useFreshOPAClient()
+
+	apiGatewayConfig := suite.compileUpstreamGatewayConfig()
+	suite.mockGatewayAllowed(opaclient.ActionCreate)
+	suite.mockUpstreamFunction(upstreamOtherProject)
+	suite.mockUpstreamFunctionAllowed(upstreamOtherProject)
+	suite.mockGatewayProjectExists()
+	suite.nuclioAPIGatewayInterfaceMock.
+		On("Create", suite.ctx, mock.AnythingOfType("*v1beta1.NuclioAPIGateway"), metav1.CreateOptions{}).
+		Return(&v1beta1.NuclioAPIGateway{}, nil).
+		Maybe()
+
+	err := suite.platform.CreateAPIGateway(suite.ctx, &platform.CreateAPIGatewayOptions{
+		APIGatewayConfig:  apiGatewayConfig,
+		PermissionOptions: suite.upstreamPermissionOptions(),
+	})
+
+	suite.Require().Error(err, "Upstream function project must match the gateway project")
+	suite.Require().Contains(errors.RootCause(err).Error(), "Upstream function not found in project")
+	suite.nuclioAPIGatewayInterfaceMock.AssertNotCalled(suite.T(), "Create", mock.Anything, mock.Anything, mock.Anything)
+}
+
+func (suite *APIGatewayKubePlatformTestSuite) TestUpdateAPIGatewayWhenFunctionInDifferentProject() {
+	defer suite.ResetCRDMocks()
+	suite.useFreshOPAClient()
+
+	apiGatewayConfig := suite.compileUpstreamGatewayConfig()
+	suite.mockGatewayAllowed(opaclient.ActionUpdate)
+	suite.mockUpstreamFunction(upstreamOtherProject)
+	suite.mockUpstreamFunctionAllowed(upstreamOtherProject)
+	suite.mockGatewayProjectExists()
+	suite.mockExistingGateway("own-fn")
+	suite.nuclioAPIGatewayInterfaceMock.
+		On("Update", suite.ctx, mock.AnythingOfType("*v1beta1.NuclioAPIGateway"), mock.Anything).
+		Return(&v1beta1.NuclioAPIGateway{}, nil).
+		Maybe()
+
+	err := suite.platform.UpdateAPIGateway(suite.ctx, &platform.UpdateAPIGatewayOptions{
+		APIGatewayConfig:  apiGatewayConfig,
+		PermissionOptions: suite.upstreamPermissionOptions(),
+	})
+
+	suite.Require().Error(err, "Upstream function project must match the gateway project")
+	suite.Require().Contains(errors.RootCause(err).Error(), "Upstream function not found in project")
+	suite.nuclioAPIGatewayInterfaceMock.AssertNotCalled(suite.T(), "Update", mock.Anything, mock.Anything, mock.Anything)
+}
+
+// TestCreateAPIGatewayWhenCallerCannotReadFunction verifies that creating an API gateway is rejected when
+// the caller is allowed to create the gateway but is not allowed to read its upstream function. The function is in
+// the gateway's project, so only the permission query on the function can reject it.
+func (suite *APIGatewayKubePlatformTestSuite) TestCreateAPIGatewayWhenCallerCannotReadFunction() {
+	defer suite.ResetCRDMocks()
+	suite.useFreshOPAClient()
+
+	apiGatewayConfig := suite.compileUpstreamGatewayConfig()
+	suite.mockGatewayAllowed(opaclient.ActionCreate)
+
+	// same project as the gateway, so only the permission query can reject it
+	suite.mockUpstreamFunction(upstreamGatewayProject)
+	suite.mockUpstreamFunctionForbidden(upstreamGatewayProject)
+	suite.mockGatewayProjectExists()
+	suite.nuclioAPIGatewayInterfaceMock.
+		On("Create", suite.ctx, mock.AnythingOfType("*v1beta1.NuclioAPIGateway"), metav1.CreateOptions{}).
+		Return(&v1beta1.NuclioAPIGateway{}, nil).
+		Maybe()
+	defer suite.mockedOpaClient.AssertExpectations(suite.T())
+
+	err := suite.platform.CreateAPIGateway(suite.ctx, &platform.CreateAPIGatewayOptions{
+		APIGatewayConfig:  apiGatewayConfig,
+		PermissionOptions: suite.upstreamPermissionOptions(),
+	})
+
+	suite.Require().Error(err, "Upstream function read permission must be queried")
+	suite.nuclioAPIGatewayInterfaceMock.AssertNotCalled(suite.T(), "Create", mock.Anything, mock.Anything, mock.Anything)
+}
+
+// TestUpdateAPIGatewayWhenCallerCannotReadFunction verifies that updating an API gateway is rejected when
+// the caller is allowed to update the gateway but is not allowed to read its upstream function. The function is in
+// the gateway's project, so only the permission query on the function can reject it.
+func (suite *APIGatewayKubePlatformTestSuite) TestUpdateAPIGatewayWhenCallerCannotReadFunction() {
+	defer suite.ResetCRDMocks()
+	suite.useFreshOPAClient()
+
+	apiGatewayConfig := suite.compileUpstreamGatewayConfig()
+	suite.mockGatewayAllowed(opaclient.ActionUpdate)
+
+	// same project as the gateway, so only the permission query can reject it
+	suite.mockUpstreamFunction(upstreamGatewayProject)
+	suite.mockUpstreamFunctionForbidden(upstreamGatewayProject)
+	suite.mockGatewayProjectExists()
+	suite.mockExistingGateway(upstreamFunctionName)
+	suite.nuclioAPIGatewayInterfaceMock.
+		On("Update", suite.ctx, mock.AnythingOfType("*v1beta1.NuclioAPIGateway"), mock.Anything).
+		Return(&v1beta1.NuclioAPIGateway{}, nil).
+		Maybe()
+	defer suite.mockedOpaClient.AssertExpectations(suite.T())
+
+	err := suite.platform.UpdateAPIGateway(suite.ctx, &platform.UpdateAPIGatewayOptions{
+		APIGatewayConfig:  apiGatewayConfig,
+		PermissionOptions: suite.upstreamPermissionOptions(),
+	})
+
+	suite.Require().Error(err, "Upstream function read permission must be queried")
+	suite.nuclioAPIGatewayInterfaceMock.AssertNotCalled(suite.T(), "Update", mock.Anything, mock.Anything, mock.Anything)
+}
+
 func (suite *APIGatewayKubePlatformTestSuite) TestDeleteAPIGatewayPermissions() {
 	for _, testCase := range []struct {
 		name        string
@@ -4523,6 +4659,138 @@ func (suite *APIGatewayKubePlatformTestSuite) TestDeleteAPIGatewayPermissions() 
 			}
 		})
 	}
+}
+
+func (suite *APIGatewayKubePlatformTestSuite) compileUpstreamGatewayConfig() *platform.APIGatewayConfig {
+	return &platform.APIGatewayConfig{
+		Meta: platform.APIGatewayMeta{
+			Name:      upstreamGatewayName,
+			Namespace: suite.Namespace,
+			Labels: map[string]string{
+				common.NuclioResourceLabelKeyProjectName: upstreamGatewayProject,
+			},
+		},
+		Spec: platform.APIGatewaySpec{
+			Name:               upstreamGatewayName,
+			Host:               "gw-a.example.com",
+			AuthenticationMode: auth.AuthenticationModeNone,
+			Upstreams: []platform.APIGatewayUpstreamSpec{
+				{
+					Kind:           platform.APIGatewayUpstreamKindNuclioFunction,
+					NuclioFunction: &platform.NuclioFunctionAPIGatewaySpec{Name: upstreamFunctionName},
+				},
+			},
+		},
+		Status: platform.APIGatewayStatus{
+			State: platform.APIGatewayStateWaitingForProvisioning,
+		},
+	}
+}
+
+// useFreshOPAClient isolates the OPA expectations of a test from the suite-level mock
+func (suite *APIGatewayKubePlatformTestSuite) useFreshOPAClient() {
+	original := suite.mockedOpaClient
+	suite.mockedOpaClient = &opaclient.MockClient{}
+	suite.abstractPlatform.OpaClient = suite.mockedOpaClient
+	suite.T().Cleanup(func() {
+		suite.mockedOpaClient = original
+		suite.abstractPlatform.OpaClient = original
+	})
+}
+
+func (suite *APIGatewayKubePlatformTestSuite) upstreamPermissionOptions() opaclient.PermissionOptions {
+	return opaclient.PermissionOptions{
+		MemberIds:           []string{"user-a"},
+		RaiseForbidden:      true,
+		OverrideHeaderValue: suite.opaOverrideHeaderValue,
+	}
+}
+
+func (suite *APIGatewayKubePlatformTestSuite) upstreamFunctionResource(projectName string) string {
+	return "/projects/" + projectName + "/functions/" + upstreamFunctionName
+}
+
+// mockGatewayAllowed allows the caller to act on the gateway in its own project
+func (suite *APIGatewayKubePlatformTestSuite) mockGatewayAllowed(action opaclient.Action) {
+	permissionOptions := suite.upstreamPermissionOptions()
+	suite.mockedOpaClient.
+		On("QueryPermissions",
+			"/projects/"+upstreamGatewayProject+"/api-gateways/"+upstreamGatewayName,
+			action,
+			&permissionOptions).
+		Return(true, nil).
+		Once()
+}
+
+// mockUpstreamFunction makes the upstream function exist, labeled with the given project
+func (suite *APIGatewayKubePlatformTestSuite) mockUpstreamFunction(projectName string) {
+	suite.nuclioFunctionInterfaceMock.
+		On("Get", suite.ctx, upstreamFunctionName, metav1.GetOptions{}).
+		Return(&v1beta1.NuclioFunction{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      upstreamFunctionName,
+				Namespace: suite.Namespace,
+				Labels: map[string]string{
+					common.NuclioResourceLabelKeyProjectName: projectName,
+				},
+			},
+		}, nil).
+		Maybe()
+}
+
+// mockUpstreamFunctionAllowed lets an implementation query OPA for the upstream function without
+// failing the project tests on an unexpected call
+func (suite *APIGatewayKubePlatformTestSuite) mockUpstreamFunctionAllowed(projectName string) {
+	suite.mockedOpaClient.
+		On("QueryPermissions", suite.upstreamFunctionResource(projectName), mock.Anything, mock.Anything).
+		Return(true, nil).
+		Maybe()
+}
+
+func (suite *APIGatewayKubePlatformTestSuite) mockUpstreamFunctionForbidden(projectName string) {
+	permissionOptions := suite.upstreamPermissionOptions()
+	suite.mockedOpaClient.
+		On("QueryPermissions", suite.upstreamFunctionResource(projectName), opaclient.ActionRead, &permissionOptions).
+		Return(false, nil).
+		Once()
+}
+
+func (suite *APIGatewayKubePlatformTestSuite) mockExistingGateway(upstreamName string) {
+	suite.nuclioAPIGatewayInterfaceMock.
+		On("Get", suite.ctx, upstreamGatewayName, metav1.GetOptions{}).
+		Return(&v1beta1.NuclioAPIGateway{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      upstreamGatewayName,
+				Namespace: suite.Namespace,
+				Labels: map[string]string{
+					common.NuclioResourceLabelKeyProjectName: upstreamGatewayProject,
+				},
+			},
+			Spec: platform.APIGatewaySpec{
+				Name:               upstreamGatewayName,
+				Host:               "gw-a.example.com",
+				AuthenticationMode: auth.AuthenticationModeNone,
+				Upstreams: []platform.APIGatewayUpstreamSpec{
+					{
+						Kind:           platform.APIGatewayUpstreamKindNuclioFunction,
+						NuclioFunction: &platform.NuclioFunctionAPIGatewaySpec{Name: upstreamName},
+					},
+				},
+			},
+		}, nil).
+		Maybe()
+}
+
+func (suite *APIGatewayKubePlatformTestSuite) mockGatewayProjectExists() {
+	suite.mockedPlatform.
+		On("GetProjects", mock.Anything, &platform.GetProjectsOptions{
+			Meta: platform.ProjectMeta{
+				Name:      upstreamGatewayProject,
+				Namespace: suite.Namespace,
+			},
+		}).
+		Return([]platform.Project{&platform.AbstractProject{}}, nil).
+		Maybe()
 }
 
 func (suite *APIGatewayKubePlatformTestSuite) compileAPIGatewayConfig() platform.APIGatewayConfig {
