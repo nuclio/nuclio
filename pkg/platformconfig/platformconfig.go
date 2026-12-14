@@ -454,6 +454,28 @@ func (c *Config) ValidatePlatformConfig() error {
 		return errors.Wrap(err, "Failed to validate default cron trigger service account")
 	}
 
+	if err := c.validateDefaultFunctionPodLabels(); err != nil {
+		return errors.Wrap(err, "Failed to validate default function pod labels")
+	}
+
+	return nil
+}
+
+// validateDefaultFunctionPodLabels validates the default function pod labels are valid kubernetes labels,
+// and that none of them uses a key reserved for nuclio
+func (c *Config) validateDefaultFunctionPodLabels() error {
+	if err := utils.ValidateLabels(c.Kube.DefaultFunctionPodLabels); err != nil {
+		return errors.Wrap(err, "Invalid default function pod labels")
+	}
+
+	for labelKey := range c.Kube.DefaultFunctionPodLabels {
+		if strings.HasPrefix(labelKey, common.NuclioLabelKeyPrefix) {
+			return errors.Errorf("Default function pod label key %s uses the reserved prefix %s",
+				labelKey,
+				common.NuclioLabelKeyPrefix)
+		}
+	}
+
 	return nil
 }
 
@@ -518,6 +540,11 @@ func (c *Config) validateAuthentication() error {
 	// (username + password) that cannot be supplied at the platform config level.
 	if c.Authentication.DefaultMode == auth.AuthenticationModeBasicAuth {
 		return errors.New("Default authentication mode cannot be 'basicAuth': basicAuth requires per-function credentials")
+	}
+
+	// external cannot be the platform-wide default either: it requires a per-function issuer.
+	if c.Authentication.DefaultMode == auth.AuthenticationModeExternal {
+		return errors.New("Default authentication mode cannot be 'external': external requires a per-function issuer")
 	}
 	mode := string(c.Authentication.DefaultMode)
 	authModes := c.Authentication.GetAllowedFunctionAuthenticationModes()
@@ -762,7 +789,7 @@ func (c *Config) getDefaultRuntimeBaseImages() map[string]string {
 		common.RuntimePython311:  "python:3.11",
 		common.RuntimePython312:  "python:3.12",
 		common.RuntimeNodejs:     "node:20",
-		common.RuntimeJava:       "eclipse-temurin:25-jre-noble",
+		common.RuntimeJava:       "docker.io/library/eclipse-temurin:25-jre-noble",
 		common.RuntimeRuby:       "ruby:2.4.4-alpine",
 		common.RuntimeDotnetcore: "mcr.microsoft.com/dotnet/runtime:9.0",
 	}

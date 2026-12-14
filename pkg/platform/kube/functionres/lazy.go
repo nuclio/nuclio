@@ -21,6 +21,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path"
 	"sort"
 	"strconv"
 	"strings"
@@ -80,6 +81,9 @@ const (
 	// env vars carrying a function's basicAuth credentials into its cron job pod; each name is also referenced by curl
 	cronTriggerBasicAuthUsernameEnvVar = "NUCLIO_CRON_TRIGGER_BASIC_AUTH_USERNAME"
 	cronTriggerBasicAuthPasswordEnvVar = "NUCLIO_CRON_TRIGGER_BASIC_AUTH_PASSWORD"
+
+	// issuerVolumeName is the pod volume holding the function's trusted issuer, mounted on the auth-proxy sidecar only
+	issuerVolumeName = "issuer-config-volume"
 )
 
 //
@@ -663,11 +667,23 @@ func (lc *lazyClient) waitFunctionDeploymentReadiness(ctx context.Context,
 			available := deploymentCondition.Status == v1.ConditionTrue
 
 			if available && functionDeployment.Status.UnavailableReplicas == 0 {
+
+				// during a rolling update, pods of the previous revision keep the deployment available,
+				// so make sure the new revision has fully replaced them
+				rolloutIncompleteReason := resolveDeploymentRolloutIncompleteReason(functionDeployment)
+				if rolloutIncompleteReason == "" {
+					lc.logger.DebugWithCtx(ctx,
+						"Deployment is available",
+						"reason", deploymentCondition.Reason,
+						"functionName", function.Name)
+					return functionconfig.FunctionStateReady, nil
+				}
+
 				lc.logger.DebugWithCtx(ctx,
-					"Deployment is available",
-					"reason", deploymentCondition.Reason,
+					"Deployment rollout is not complete yet",
+					"reason", rolloutIncompleteReason,
 					"functionName", function.Name)
-				return functionconfig.FunctionStateReady, nil
+				break
 			}
 
 			lc.logger.DebugWithCtx(ctx,
@@ -701,6 +717,35 @@ func (lc *lazyClient) waitFunctionDeploymentReadiness(ctx context.Context,
 	}
 
 	return "", errors.New("Function deployment is not ready yet")
+}
+
+// resolveDeploymentRolloutIncompleteReason returns why the deployment's latest revision is not yet the only one
+// serving, or an empty string once the rollout is complete
+func resolveDeploymentRolloutIncompleteReason(deployment *appsv1.Deployment) string {
+	desiredReplicas := int32(1)
+	if deployment.Spec.Replicas != nil {
+		desiredReplicas = *deployment.Spec.Replicas
+	}
+
+	switch {
+	case deployment.Status.ObservedGeneration < deployment.Generation:
+		return fmt.Sprintf("Deployment generation %d was not observed yet (observed: %d)",
+			deployment.Generation,
+			deployment.Status.ObservedGeneration)
+	case deployment.Status.UpdatedReplicas != desiredReplicas:
+		return fmt.Sprintf("Updated replicas: %d, desired: %d",
+			deployment.Status.UpdatedReplicas,
+			desiredReplicas)
+	case deployment.Status.Replicas != deployment.Status.UpdatedReplicas:
+		return fmt.Sprintf("Replicas of a previous revision are still running. Replicas: %d, updated: %d",
+			deployment.Status.Replicas,
+			deployment.Status.UpdatedReplicas)
+	case deployment.Status.AvailableReplicas != deployment.Status.UpdatedReplicas:
+		return fmt.Sprintf("Updated replicas are not all available. Available: %d, updated: %d",
+			deployment.Status.AvailableReplicas,
+			deployment.Status.UpdatedReplicas)
+	}
+	return ""
 }
 
 // getFunctionDeployment returns function's deployment
@@ -1300,7 +1345,7 @@ func (lc *lazyClient) createOrUpdateDeployment(ctx context.Context,
 			ObjectMeta: metav1.ObjectMeta{
 				Name:        kube.DeploymentNameFromFunctionName(function.Name),
 				Namespace:   function.Namespace,
-				Labels:      functionLabels,
+				Labels:      lc.getDeploymentLabels(functionLabels),
 				Annotations: deploymentAnnotations,
 			},
 			Spec: deploymentSpec,
@@ -1310,6 +1355,10 @@ func (lc *lazyClient) createOrUpdateDeployment(ctx context.Context,
 		if err := lc.enrichDeploymentFromPlatformConfiguration(function, deployment, method); err != nil {
 			return nil, err
 		}
+
+		// done after the enrichment, which may add labels to the selector that the pod template must have too, and
+		// whose pod template labels win over the defaults
+		lc.addDefaultFunctionPodLabels(deployment, functionLabels)
 		return lc.kubeClientSet.CreateDeployment(ctx, function.Namespace, deployment)
 	}
 
@@ -1345,6 +1394,16 @@ func (lc *lazyClient) createOrUpdateDeployment(ctx context.Context,
 			}
 		}
 
+		// done before the annotations, which record the default labels to remove, are replaced
+		lc.removeDefaultFunctionPodLabels(deployment)
+
+		// existing Deployments predate the component label, so set it here too; only this key, as the
+		// update path leaves the other Deployment labels untouched
+		if deployment.Labels == nil {
+			deployment.Labels = map[string]string{}
+		}
+		deployment.Labels[common.KubernetesLabelKeyComponent] = common.NuclioLabelValueFunctionComponent
+
 		deployment.Annotations = deploymentAnnotations
 		deployment.Spec.Replicas = replicas
 		deployment.Spec.Template.Annotations = podAnnotations
@@ -1377,6 +1436,8 @@ func (lc *lazyClient) createOrUpdateDeployment(ctx context.Context,
 			return nil, err
 		}
 
+		// done after the enrichment, as on create
+		lc.addDefaultFunctionPodLabels(deployment, functionLabels)
 		return lc.kubeClientSet.UpdateDeployment(ctx, function.Namespace, deployment)
 	}
 
@@ -1556,14 +1617,28 @@ func (lc *lazyClient) injectAuthProxySidecar(ctx context.Context,
 		fmt.Sprintf("--routes=%s", authproxy.FormatRoutes(routes)),
 		fmt.Sprintf("--auth-mode=%s", authMode),
 	}
-	if platformConfig.Authentication.AuthURL != "" {
-		args = append(args, fmt.Sprintf("--auth-url=%s", platformConfig.Authentication.AuthURL))
-	}
-	if platformConfig.Authentication.SignInURL != "" {
-		args = append(args, fmt.Sprintf("--signin-url=%s", platformConfig.Authentication.SignInURL))
-	}
-	if platformConfig.Authentication.AuthKind != "" {
-		args = append(args, fmt.Sprintf("--auth-kind=%s", platformConfig.Authentication.AuthKind))
+
+	switch auth.AuthenticationMode(authMode) {
+	case auth.AuthenticationModeAPI, auth.AuthenticationModeBrowser:
+		// only api and browser modes delegate to the auth-url
+		if platformConfig.Authentication.AuthURL != "" {
+			args = append(args, fmt.Sprintf("--auth-url=%s", platformConfig.Authentication.AuthURL))
+		}
+		if platformConfig.Authentication.SignInURL != "" {
+			args = append(args, fmt.Sprintf("--signin-url=%s", platformConfig.Authentication.SignInURL))
+		}
+		if platformConfig.Authentication.AuthKind != "" {
+			args = append(args, fmt.Sprintf("--auth-kind=%s", platformConfig.Authentication.AuthKind))
+		}
+	case auth.AuthenticationModeExternal:
+		// external auth mode requires the issuer to be mounted
+		issuerVolume, issuerVolumeMount, err := lc.resolveIssuerVolume(function)
+		if err != nil {
+			return errors.Wrap(err, "Failed to resolve issuer volume")
+		}
+		deploymentSpec.Template.Spec.Volumes = append(deploymentSpec.Template.Spec.Volumes, issuerVolume)
+		volumeMounts = append(volumeMounts, issuerVolumeMount)
+		args = append(args, fmt.Sprintf("--issuer-config=%s", auth.DefaultIssuerConfigPath))
 	}
 
 	container := v1.Container{
@@ -1590,6 +1665,47 @@ func (lc *lazyClient) injectAuthProxySidecar(ctx context.Context,
 
 	deploymentSpec.Template.Spec.Containers = append(deploymentSpec.Template.Spec.Containers, container)
 	return nil
+}
+
+// resolveIssuerVolume builds the volume and mount that expose the function's issuer, a key of the project's
+// issuer ConfigMap, to the auth-proxy as issuer.json. It is a directory mount (not subPath) so that an
+// issuer edit reaches the running sidecar.
+func (lc *lazyClient) resolveIssuerVolume(function *nuclioio.NuclioFunction) (v1.Volume, v1.VolumeMount, error) {
+	projectName, ok := function.Labels[common.NuclioResourceLabelKeyProjectName]
+	if !ok || projectName == "" {
+		return v1.Volume{}, v1.VolumeMount{}, errors.New("Function does not have a project label, cannot mount its authentication issuer")
+	}
+
+	httpTrigger, err := functionconfig.GetHTTPTrigger(function.Spec.Triggers)
+	if err != nil {
+		return v1.Volume{}, v1.VolumeMount{}, errors.Wrap(err, "Failed to get HTTP trigger for issuer volume")
+	}
+	authConfig, err := auth.FunctionAuthConfigFromAttributes(httpTrigger.Attributes, auth.AuthenticationModeExternal)
+	if err != nil {
+		return v1.Volume{}, v1.VolumeMount{}, errors.Wrap(err, "Failed to decode external authentication config")
+	}
+
+	configMapName := auth.IssuerConfigMapName(
+		lc.platformConfigurationProvider.GetPlatformConfiguration().Authentication.GetIssuerConfigMapPrefix(),
+		projectName)
+
+	volume := v1.Volume{
+		Name: issuerVolumeName,
+		VolumeSource: v1.VolumeSource{
+			ConfigMap: &v1.ConfigMapVolumeSource{
+				LocalObjectReference: v1.LocalObjectReference{Name: configMapName},
+				Items: []v1.KeyToPath{
+					{Key: authConfig.ExternalIssuer, Path: path.Base(auth.DefaultIssuerConfigPath)},
+				},
+			},
+		},
+	}
+	volumeMount := v1.VolumeMount{
+		Name:      issuerVolumeName,
+		MountPath: path.Dir(auth.DefaultIssuerConfigPath),
+		ReadOnly:  true,
+	}
+	return volume, volumeMount, nil
 }
 
 func (lc *lazyClient) resolveDeploymentStrategy(function *nuclioio.NuclioFunction) appsv1.DeploymentStrategyType {
@@ -2061,11 +2177,13 @@ func (lc *lazyClient) getFunctionLabels(function *nuclioio.NuclioFunction) label
 
 	for labelKey, labelValue := range function.Labels {
 
-		// migration labels are platform bookkeeping on the CRD. They must not reach the rendered resources:
-		// this label set becomes the Service's selector and, on create, the pod template's labels, but the
-		// update path rewrites the Service selector without rewriting the pod labels - so a label added to
-		// an existing function would leave the Service selecting no pods at all
-		if strings.HasPrefix(labelKey, common.NuclioLabelKeyMigrationPrefix) {
+		// CRD-only labels (migration labels and the trusted issuer label) are platform bookkeeping on the CRD.
+		// They must not reach the rendered resources: this label set becomes the Service's selector and, on
+		// create, the pod template's labels, but the update path rewrites the Service selector without
+		// rewriting the pod labels - so a label added to an existing function would leave the Service
+		// selecting no pods at all. The trusted issuer label is such a label: it only serves listing functions
+		// by issuer, and it can be added, changed or removed when the function's authentication changes.
+		if isCRDOnlyLabel(labelKey) {
 			continue
 		}
 		result[labelKey] = labelValue
@@ -2076,6 +2194,83 @@ func (lc *lazyClient) getFunctionLabels(function *nuclioio.NuclioFunction) label
 	}
 
 	return result
+}
+
+// isCRDOnlyLabel reports whether a function label is platform bookkeeping that stays on the CRD only
+func isCRDOnlyLabel(labelKey string) bool {
+	return strings.HasPrefix(labelKey, common.NuclioLabelKeyMigrationPrefix) ||
+		labelKey == common.NuclioResourceLabelKeyTrustedIssuer
+}
+
+// addDefaultFunctionPodLabels adds the platform default pod labels to the deployment's pod template, except those whose
+// key the pod template or the function labels already have, and records the added keys in a deployment annotation.
+// The labels are replaced with a new set, so the defaults never reach the selector the pod template labels may alias
+func (lc *lazyClient) addDefaultFunctionPodLabels(deployment *appsv1.Deployment, functionLabels labels.Set) {
+	defaultPodLabels := lc.platformConfigurationProvider.GetPlatformConfiguration().Kube.DefaultFunctionPodLabels
+	if len(defaultPodLabels) == 0 {
+		return
+	}
+
+	podTemplateLabels := labels.Merge(deployment.Spec.Template.Labels, nil)
+	var addedLabelKeys []string
+	for labelKey, labelValue := range defaultPodLabels {
+		if _, exists := podTemplateLabels[labelKey]; exists {
+			continue
+		}
+		if _, setOnFunction := functionLabels[labelKey]; setOnFunction {
+			continue
+		}
+		podTemplateLabels[labelKey] = labelValue
+		addedLabelKeys = append(addedLabelKeys, labelKey)
+	}
+	deployment.Spec.Template.Labels = podTemplateLabels
+
+	if len(addedLabelKeys) == 0 {
+		return
+	}
+
+	// record which labels came from the defaults. The pod template alone can't tell them apart from the selector,
+	// function, augmented config or externally added labels, and a default removed from the platform configuration
+	// can't be derived from it anymore. Without this record, a later reconciliation couldn't remove or change a
+	// default on an existing function without risking the labels it doesn't own. kubectl apply keeps its
+	// last-applied-configuration annotation for the same reason
+	sort.Strings(addedLabelKeys)
+	if deployment.Annotations == nil {
+		deployment.Annotations = map[string]string{}
+	}
+	deployment.Annotations[common.NuclioAnnotationKeyDefaultFunctionPodLabels] = strings.Join(addedLabelKeys, ",")
+}
+
+// removeDefaultFunctionPodLabels removes the platform default pod labels a previous reconciliation added to the
+// deployment's pod template, so addDefaultFunctionPodLabels applies the current defaults. Labels the deployment
+// selector has are kept, as the pod template must keep matching the immutable selector
+func (lc *lazyClient) removeDefaultFunctionPodLabels(deployment *appsv1.Deployment) {
+	addedLabelKeys := deployment.Annotations[common.NuclioAnnotationKeyDefaultFunctionPodLabels]
+	if addedLabelKeys == "" {
+		return
+	}
+
+	var selectorLabels map[string]string
+	if deployment.Spec.Selector != nil {
+		selectorLabels = deployment.Spec.Selector.MatchLabels
+	}
+	podTemplateLabels := labels.Merge(deployment.Spec.Template.Labels, nil)
+	for _, labelKey := range strings.Split(addedLabelKeys, ",") {
+		if _, inSelector := selectorLabels[labelKey]; inSelector {
+			continue
+		}
+		delete(podTemplateLabels, labelKey)
+	}
+	deployment.Spec.Template.Labels = podTemplateLabels
+}
+
+// getDeploymentLabels returns the labels of the function Deployment object itself: the function labels plus
+// the component label, overriding any user value. It returns a copy because functionLabels is also the
+// Deployment selector and the pod labels, and a selector cannot change on an existing Deployment.
+func (lc *lazyClient) getDeploymentLabels(functionLabels labels.Set) labels.Set {
+	return labels.Merge(functionLabels, labels.Set{
+		common.KubernetesLabelKeyComponent: common.NuclioLabelValueFunctionComponent,
+	})
 }
 
 func (lc *lazyClient) getPodAnnotations(function *nuclioio.NuclioFunction) (map[string]string, error) {
@@ -2122,6 +2317,10 @@ func (lc *lazyClient) getDeploymentAnnotations(function *nuclioio.NuclioFunction
 	for annotationKey, annotationValue := range function.Annotations {
 		annotations[annotationKey] = annotationValue
 	}
+
+	annotations[common.NuclioAnnotationKeyReadinessTimeoutSeconds] = strconv.Itoa(
+		lc.platformConfigurationProvider.GetPlatformConfiguration().
+			GetFunctionReadinessTimeoutOrDefault(function.Spec.ReadinessTimeoutSeconds))
 
 	return annotations, nil
 }
@@ -2574,6 +2773,12 @@ func (lc *lazyClient) buildCronJobAuthComponents(
 			"--expand-header", headers.AuthorizationHeader+": "+authutils.BearerPrefix+"{{token:trim}}",
 			"--header", fmt.Sprintf("%s: %s", headers.IguazioAuthenticatorKind, "sa"),
 		)
+
+	case auth.AuthenticationModeExternal:
+		// cron on an external function is rejected at deploy; a cron job built here would have no way to authenticate
+		lc.logger.WarnWithCtx(ctx,
+			"Cron trigger is not supported on a function with external authentication",
+			"functionName", function.Name)
 
 	case auth.AuthenticationModeBasicAuth:
 		httpTrigger, triggerErr := functionconfig.GetHTTPTrigger(function.Spec.Triggers)

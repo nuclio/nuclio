@@ -265,6 +265,7 @@ type PlatformKubeConfig struct {
 	// TODO: Move IngressConfig here
 	DefaultServiceType                       corev1.ServiceType      `json:"defaultServiceType,omitempty"`
 	DefaultFunctionNodeSelector              map[string]string       `json:"defaultFunctionNodeSelector,omitempty"`
+	DefaultFunctionPodLabels                 map[string]string       `json:"defaultFunctionPodLabels,omitempty"`
 	DefaultHTTPIngressHostTemplate           string                  `json:"defaultHTTPIngressHostTemplate,omitempty"`
 	DefaultHTTPIngressAnnotations            map[string]string       `json:"defaultHTTPIngressAnnotations,omitempty"`
 	DefaultHTTPIngressClassName              string                  `json:"defaultHTTPIngressClassName,omitempty"`
@@ -273,6 +274,7 @@ type PlatformKubeConfig struct {
 	DefaultCronTriggerServiceAccount         string                  `json:"defaultCronTriggerServiceAccount,omitempty"`
 	DefaultForbiddenServiceAccounts          []string                `json:"defaultForbiddenServiceAccounts,omitempty"`
 	ValidFunctionPriorityClassNames          []string                `json:"validFunctionPriorityClassNames,omitempty"`
+	ForbiddenFunctionLabels                  []string                `json:"forbiddenFunctionLabels,omitempty"`
 	DefaultFunctionPodResources              PodResourceRequirements `json:"defaultFunctionPodResources,omitempty"`
 	DefaultSidecarResources                  PodResourceRequirements `json:"defaultSidecarResources,omitempty"`
 	DefaultFunctionTolerations               []corev1.Toleration     `json:"defaultFunctionTolerations,omitempty"`
@@ -569,6 +571,26 @@ func (sfc *SensitiveFieldsConfig) CompileSensitiveFieldsRegex() []*regexp.Regexp
 	return sfc.SensitiveFieldsRegex
 }
 
+// DefaultIssuerPollInterval is used when IssuerPollInterval is empty or invalid.
+const DefaultIssuerPollInterval = 10 * time.Second
+
+// DefaultIssuerConfigMapPrefix is used when IssuerConfigMapPrefix is empty.
+const DefaultIssuerConfigMapPrefix = "nuclio-project-trusted-issuers-"
+
+// Defaults of the auth-proxy sidecar's key caches, used when the matching setting is empty or invalid.
+const (
+	DefaultJwksCacheTTL         = 10 * time.Minute
+	DefaultRejectedKidCacheTTL  = 30 * time.Second
+	DefaultRejectedKidCacheSize = 1000
+)
+
+// Defaults of the auth-proxy sidecar's key set downloads, used when the matching setting is empty or invalid.
+const (
+	DefaultJwksDownloadGap        = time.Second
+	DefaultJwksFailureBackoff     = 30 * time.Second
+	DefaultJwksMaxPendingRequests = 256
+)
+
 // Authentication holds authentication-related platform configuration.
 type Authentication struct {
 
@@ -595,6 +617,46 @@ type Authentication struct {
 	// DefaultMode is the platform-wide default function-level authentication mode
 	// stamped onto an HTTP trigger when it does not set one explicitly.
 	DefaultMode auth.AuthenticationMode `json:"defaultMode,omitempty"`
+
+	// IssuerPollInterval is how often (e.g. "1s") the auth-proxy sidecar checks its issuer file for changes.
+	// Defaults to DefaultIssuerPollInterval when empty or invalid.
+	IssuerPollInterval string `json:"issuerPollInterval,omitempty"`
+
+	// IssuerConfigMapPrefix prefixes the project name to form the name of the ConfigMap that holds the
+	// project's trusted issuers. Defaults to DefaultIssuerConfigMapPrefix when empty.
+	IssuerConfigMapPrefix string `json:"issuerConfigMapPrefix,omitempty"`
+
+	// JwksCacheTTL is how long (e.g. "10m") the auth-proxy sidecar uses downloaded identity provider keys,
+	// unless the issuer entry sets its own. Defaults to DefaultJwksCacheTTL when negative or invalid.
+	JwksCacheTTL string `json:"jwksCacheTTL,omitempty"`
+
+	// RejectedKidCacheTTL is how long (e.g. "30s") a key ID with no usable key is rejected without a download.
+	// Defaults to DefaultRejectedKidCacheTTL when negative or invalid.
+	RejectedKidCacheTTL string `json:"rejectedKidCacheTTL,omitempty"`
+
+	// RejectedKidCacheSize is the most key IDs the rejected key ID cache holds.
+	// Defaults to DefaultRejectedKidCacheSize when not positive.
+	RejectedKidCacheSize int `json:"rejectedKidCacheSize,omitempty"`
+
+	// JwksDownloadGap is the least time (e.g. "1s") between two key set downloads of the auth-proxy sidecar.
+	// Defaults to DefaultJwksDownloadGap when empty or invalid.
+	JwksDownloadGap string `json:"jwksDownloadGap,omitempty"`
+
+	// JwksFailureBackoff is how long (e.g. "30s") the auth-proxy sidecar starts no key set download after a failed one.
+	// Defaults to DefaultJwksFailureBackoff when empty or invalid.
+	JwksFailureBackoff string `json:"jwksFailureBackoff,omitempty"`
+
+	// JwksMaxPendingRequests is the most requests held for a key set download at once.
+	// Defaults to DefaultJwksMaxPendingRequests when not positive.
+	JwksMaxPendingRequests int `json:"jwksMaxPendingRequests,omitempty"`
+}
+
+// GetIssuerConfigMapPrefix returns the IssuerConfigMapPrefix, or the default.
+func (a *Authentication) GetIssuerConfigMapPrefix() string {
+	if a.IssuerConfigMapPrefix == "" {
+		return DefaultIssuerConfigMapPrefix
+	}
+	return a.IssuerConfigMapPrefix
 }
 
 // GetAllowedFunctionAuthenticationModes returns the allowed function-level authentication modes.
@@ -608,5 +670,67 @@ func (a *Authentication) GetAllowedFunctionAuthenticationModes() []string {
 		string(auth.AuthenticationModeAPI),
 		string(auth.AuthenticationModeBrowser),
 		string(auth.AuthenticationModeBasicAuth),
+		string(auth.AuthenticationModeExternal),
 	}
+}
+
+// GetIssuerPollInterval returns the parsed IssuerPollInterval, or the default.
+func (a *Authentication) GetIssuerPollInterval() time.Duration {
+	interval, err := time.ParseDuration(a.IssuerPollInterval)
+	if err != nil || interval <= 0 {
+		return DefaultIssuerPollInterval
+	}
+	return interval
+}
+
+// GetJwksCacheTTL returns the parsed JwksCacheTTL, or the default.
+func (a *Authentication) GetJwksCacheTTL() time.Duration {
+	ttl, err := time.ParseDuration(a.JwksCacheTTL)
+	if err != nil || ttl < 0 {
+		return DefaultJwksCacheTTL
+	}
+	return ttl
+}
+
+// GetRejectedKidCacheTTL returns the parsed RejectedKidCacheTTL, or the default.
+func (a *Authentication) GetRejectedKidCacheTTL() time.Duration {
+	ttl, err := time.ParseDuration(a.RejectedKidCacheTTL)
+	if err != nil || ttl < 0 {
+		return DefaultRejectedKidCacheTTL
+	}
+	return ttl
+}
+
+// GetRejectedKidCacheSize returns RejectedKidCacheSize, or the default.
+func (a *Authentication) GetRejectedKidCacheSize() int {
+	if a.RejectedKidCacheSize <= 0 {
+		return DefaultRejectedKidCacheSize
+	}
+	return a.RejectedKidCacheSize
+}
+
+// GetJwksDownloadGap returns the parsed JwksDownloadGap, or the default.
+func (a *Authentication) GetJwksDownloadGap() time.Duration {
+	gap, err := time.ParseDuration(a.JwksDownloadGap)
+	if err != nil || gap <= 0 {
+		return DefaultJwksDownloadGap
+	}
+	return gap
+}
+
+// GetJwksFailureBackoff returns the parsed JwksFailureBackoff, or the default.
+func (a *Authentication) GetJwksFailureBackoff() time.Duration {
+	backoff, err := time.ParseDuration(a.JwksFailureBackoff)
+	if err != nil || backoff <= 0 {
+		return DefaultJwksFailureBackoff
+	}
+	return backoff
+}
+
+// GetJwksMaxPendingRequests returns JwksMaxPendingRequests, or the default.
+func (a *Authentication) GetJwksMaxPendingRequests() int {
+	if a.JwksMaxPendingRequests <= 0 {
+		return DefaultJwksMaxPendingRequests
+	}
+	return a.JwksMaxPendingRequests
 }

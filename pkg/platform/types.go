@@ -449,6 +449,12 @@ type GetProjectStateOptions struct {
 	Meta ProjectMeta
 }
 
+// GetProjectTrustedIssuersOptions carries the trusted issuers list request options.
+type GetProjectTrustedIssuersOptions struct {
+	Meta              ProjectMeta
+	PermissionOptions opaclient.PermissionOptions
+}
+
 // ListProjectStatesOptions carries list request options for the follower's project states, for the leader's reconciliation sweep.
 type ListProjectStatesOptions struct {
 	Namespace    string

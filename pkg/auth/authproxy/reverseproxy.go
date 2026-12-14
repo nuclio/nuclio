@@ -20,6 +20,8 @@ import (
 	"net/http"
 
 	"github.com/nuclio/nuclio/pkg/auth"
+	"github.com/nuclio/nuclio/pkg/auth/configReloader"
+	"github.com/nuclio/nuclio/pkg/auth/jwtvalidator"
 
 	"github.com/nuclio/errors"
 	"github.com/nuclio/logger"
@@ -30,7 +32,8 @@ import (
 // rendered into the pod once (per function), so every request uses the same resolved FunctionAuthConfig.
 type reverseProxyAuthenticator struct {
 	*abstractAuthenticator
-	authConfig auth.FunctionAuthConfig
+	authConfig           auth.FunctionAuthConfig
+	issuerConfigReloader *configReloader.Reloader // set only in external mode; used for the mounded issuer.json file
 }
 
 // NewReverseProxyAuthenticator creates an Authenticator with a fixed FunctionAuthConfig (function-pod topology).
@@ -38,8 +41,14 @@ func NewReverseProxyAuthenticator(parentLogger logger.Logger,
 	authURL string,
 	signinURL string,
 	authKind auth.Kind,
-	authConfig auth.FunctionAuthConfig) (Authenticator, error) {
+	authConfig auth.FunctionAuthConfig,
+	issuerConfigReloader *configReloader.Reloader,
+	jwtValidator *jwtvalidator.Validator) (Authenticator, error) {
 	parentLogger.InfoWith("Creating reverse-proxy authenticator", "authURL", authURL, "signinURL", signinURL, "authMode", authConfig.Mode)
+
+	if authConfig.Mode == auth.AuthenticationModeExternal && (issuerConfigReloader == nil || jwtValidator == nil) {
+		return nil, errors.New("Issuer config reloader and JWT validator must be provided for 'external' authentication mode")
+	}
 
 	// If basicAuth is configured, the plaintext password is hashed with bcrypt and discarded so it is never held in memory
 	if authConfig.BasicAuthPassword != "" {
@@ -50,16 +59,25 @@ func NewReverseProxyAuthenticator(parentLogger logger.Logger,
 		authConfig.BasicAuthPasswordHash = hash
 		authConfig.BasicAuthPassword = ""
 	}
-	abstract, err := newAbstractAuthenticator(parentLogger, authURL, signinURL, authKind)
+	abstract, err := newAbstractAuthenticator(parentLogger, authURL, signinURL, authKind, jwtValidator)
 	if err != nil {
 		return nil, errors.Wrap(err, "Failed to create reverse-proxy authenticator")
 	}
+
 	return &reverseProxyAuthenticator{
 		abstractAuthenticator: abstract,
 		authConfig:            authConfig,
+		issuerConfigReloader:  issuerConfigReloader,
 	}, nil
 }
 
 func (a *reverseProxyAuthenticator) Authenticate(responseWriter http.ResponseWriter, request *http.Request) bool {
-	return a.decide(responseWriter, request, a.authConfig)
+	// refresh the issuer entry from the mounted issuer.json file
+	var issuer *configReloader.Config
+	if a.authConfig.Mode == auth.AuthenticationModeExternal {
+		a.issuerConfigReloader.Refresh(request.Context())
+		issuer = a.issuerConfigReloader.Get()
+	}
+
+	return a.decide(responseWriter, request, a.authConfig, issuer)
 }

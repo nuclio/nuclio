@@ -35,6 +35,7 @@ import (
 	"github.com/nuclio/nuclio/pkg/common/headers"
 	"github.com/nuclio/nuclio/pkg/functionconfig"
 	"github.com/nuclio/nuclio/pkg/platform/abstract"
+	platformkube "github.com/nuclio/nuclio/pkg/platform/kube"
 	nuclioio "github.com/nuclio/nuclio/pkg/platform/kube/apis/nuclio.io/v1beta1"
 	"github.com/nuclio/nuclio/pkg/platform/kube/clients/kube"
 	nuclioiofake "github.com/nuclio/nuclio/pkg/platform/kube/clients/nuclio/clientset/versioned/fake"
@@ -55,6 +56,7 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	apiresource "k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/kubernetes/fake"
 )
@@ -694,6 +696,40 @@ func (suite *lazyTestSuite) TestGetFunctionLabelsStripsMigrationLabels() {
 	}
 }
 
+// TestGetFunctionLabelsStripsTrustedIssuerLabel pins that the trusted issuer label stays on the function CRD and
+// never reaches the rendered resources, so a change of the function's issuer can't leave the service selecting no pods.
+func (suite *lazyTestSuite) TestGetFunctionLabelsStripsTrustedIssuerLabel() {
+	functionInstance := &nuclioio.NuclioFunction{}
+	functionInstance.Name = "func"
+	functionInstance.Labels = map[string]string{
+		common.NuclioResourceLabelKeyProjectName:   "some-project",
+		common.NuclioResourceLabelKeyTrustedIssuer: "some-issuer",
+	}
+
+	functionLabels := suite.client.getFunctionLabels(functionInstance)
+
+	suite.Require().Equal("some-project", functionLabels[common.NuclioResourceLabelKeyProjectName])
+	suite.Require().NotContains(functionLabels, common.NuclioResourceLabelKeyTrustedIssuer)
+}
+
+// TestIsCRDOnlyLabel verifies which function labels are kept on the CRD only.
+func (suite *lazyTestSuite) TestIsCRDOnlyLabel() {
+	for _, testCase := range []struct {
+		name     string
+		labelKey string
+		expected bool
+	}{
+		{name: "migration label", labelKey: common.NuclioLabelKeyMigrationPrefix + "something", expected: true},
+		{name: "trusted issuer label", labelKey: common.NuclioResourceLabelKeyTrustedIssuer, expected: true},
+		{name: "project name label", labelKey: common.NuclioResourceLabelKeyProjectName, expected: false},
+		{name: "user label", labelKey: "my-label", expected: false},
+	} {
+		suite.Run(testCase.name, func() {
+			suite.Require().Equal(testCase.expected, isCRDOnlyLabel(testCase.labelKey))
+		})
+	}
+}
+
 // TestInjectAuthProxySidecar verifies the auth-proxy sidecar is appended with the expected image/args/ports,
 // and that the config-restore env var is only set for basicAuth mode (api/browser have no credentials to
 // restore).
@@ -702,6 +738,7 @@ func (suite *lazyTestSuite) TestInjectAuthProxySidecar() {
 		name                string
 		authenticationMode  auth.AuthenticationMode
 		expectedRestoreEnvs []v1.EnvVar
+		expectAuthURLArgs   bool
 	}{
 		{
 			name:               "basicAuth restores config from the mounted secret",
@@ -711,8 +748,13 @@ func (suite *lazyTestSuite) TestInjectAuthProxySidecar() {
 			},
 		},
 		{
-			name:               "api mode does not need to restore anything",
+			name:               "external mode neither restores anything nor calls the auth-url",
+			authenticationMode: auth.AuthenticationModeExternal,
+		},
+		{
+			name:               "api mode does not need to restore anything, and calls the auth-url",
 			authenticationMode: auth.AuthenticationModeAPI,
+			expectAuthURLArgs:  true,
 		},
 	} {
 		suite.Run(testCase.name, func() {
@@ -731,9 +773,13 @@ func (suite *lazyTestSuite) TestInjectAuthProxySidecar() {
 			httpTrigger := functionconfig.GetDefaultHTTPTrigger()
 			httpTrigger.Attributes = map[string]interface{}{
 				auth.AttributeAuthenticationMode: string(testCase.authenticationMode),
+				auth.AttributeAuthentication: map[string]interface{}{
+					auth.AttributeExternal: map[string]interface{}{auth.AttributeIssuer: "my-issuer"},
+				},
 			}
 			functionInstance := &nuclioio.NuclioFunction{}
 			functionInstance.Name = "func-name"
+			functionInstance.Labels = map[string]string{common.NuclioResourceLabelKeyProjectName: "my-project"}
 			functionInstance.Spec.Triggers = map[string]functionconfig.Trigger{
 				"http": httpTrigger,
 			}
@@ -759,9 +805,17 @@ func (suite *lazyTestSuite) TestInjectAuthProxySidecar() {
 				abstract.AuthProxyProcessorListenPort,
 				abstract.FunctionContainerHTTPPort))
 			suite.Require().Contains(sidecar.Args, fmt.Sprintf("--auth-mode=%s", testCase.authenticationMode))
-			suite.Require().Contains(sidecar.Args, "--auth-url=http://auth.example.com")
-			suite.Require().Contains(sidecar.Args, "--signin-url=http://signin.example.com")
-			suite.Require().Contains(sidecar.Args, fmt.Sprintf("--auth-kind=%s", auth.KindIguazio))
+			if testCase.expectAuthURLArgs {
+				suite.Require().Contains(sidecar.Args, "--auth-url=http://auth.example.com")
+				suite.Require().Contains(sidecar.Args, "--signin-url=http://signin.example.com")
+				suite.Require().Contains(sidecar.Args, fmt.Sprintf("--auth-kind=%s", auth.KindIguazio))
+			} else {
+				for _, arg := range sidecar.Args {
+					suite.Require().NotContains(arg, "--auth-url")
+					suite.Require().NotContains(arg, "--signin-url")
+					suite.Require().NotContains(arg, "--auth-kind")
+				}
+			}
 			suite.Require().Equal([]v1.ContainerPort{
 				{
 					Name:          abstract.AuthProxySidecarPortName(abstract.AuthProxyProcessorListenPort),
@@ -770,6 +824,79 @@ func (suite *lazyTestSuite) TestInjectAuthProxySidecar() {
 				},
 			}, sidecar.Ports)
 			suite.Require().Equal(testCase.expectedRestoreEnvs, sidecar.Env)
+		})
+	}
+}
+
+// TestInjectAuthProxySidecarMountsIssuer verifies that an external-mode function gets the project's issuer ConfigMap
+// mounted on the auth-proxy only (as issuer.json), and that other modes get no issuer volume.
+func (suite *lazyTestSuite) TestInjectAuthProxySidecarMountsIssuer() {
+	for _, testCase := range []struct {
+		name               string
+		authenticationMode auth.AuthenticationMode
+		expectIssuerMount  bool
+	}{
+		{name: "external mounts the issuer", authenticationMode: auth.AuthenticationModeExternal, expectIssuerMount: true},
+		{name: "basicAuth has no issuer", authenticationMode: auth.AuthenticationModeBasicAuth},
+	} {
+		suite.Run(testCase.name, func() {
+			suite.client.SetPlatformConfigurationProvider(&mockedPlatformConfigurationProvider{
+				platformConfiguration: &platformconfig.Config{
+					Authentication: &platformconfig.Authentication{
+						FunctionAuthenticationEnabled: true,
+						AuthSidecarImage:              "nuclio/auth-proxy:latest",
+					},
+				},
+			})
+
+			httpTrigger := functionconfig.GetDefaultHTTPTrigger()
+			httpTrigger.Attributes = map[string]interface{}{
+				auth.AttributeAuthenticationMode: string(testCase.authenticationMode),
+				auth.AttributeAuthentication: map[string]interface{}{
+					auth.AttributeExternal: map[string]interface{}{auth.AttributeIssuer: "my-issuer"},
+				},
+			}
+			functionInstance := &nuclioio.NuclioFunction{}
+			functionInstance.Name = "func-name"
+			functionInstance.Labels = map[string]string{common.NuclioResourceLabelKeyProjectName: "my-project"}
+			functionInstance.Spec.Triggers = map[string]functionconfig.Trigger{"http": httpTrigger}
+
+			deploymentSpec := &appsv1.DeploymentSpec{
+				Template: v1.PodTemplateSpec{
+					Spec: v1.PodSpec{
+						Containers: []v1.Container{{Name: common.FunctionContainerName}},
+					},
+				},
+			}
+
+			// the processor's mounts, shared with the sidecar
+			processorMounts := []v1.VolumeMount{{Name: "processor-config-volume", MountPath: "/etc/nuclio/config/processor"}}
+			suite.Require().NoError(suite.client.injectAuthProxySidecar(suite.ctx, functionInstance, deploymentSpec, processorMounts))
+
+			sidecar := deploymentSpec.Template.Spec.Containers[1]
+			if !testCase.expectIssuerMount {
+				suite.Require().Empty(deploymentSpec.Template.Spec.Volumes)
+				suite.Require().Equal(processorMounts, sidecar.VolumeMounts)
+				return
+			}
+
+			suite.Require().Equal([]v1.Volume{
+				{
+					Name: issuerVolumeName,
+					VolumeSource: v1.VolumeSource{
+						ConfigMap: &v1.ConfigMapVolumeSource{
+							LocalObjectReference: v1.LocalObjectReference{Name: "nuclio-project-trusted-issuers-my-project"},
+							Items:                []v1.KeyToPath{{Key: "my-issuer", Path: "issuer.json"}},
+						},
+					},
+				},
+			}, deploymentSpec.Template.Spec.Volumes)
+			suite.Require().Contains(sidecar.VolumeMounts,
+				v1.VolumeMount{Name: issuerVolumeName, MountPath: "/etc/nuclio/config/issuer", ReadOnly: true})
+			suite.Require().Contains(sidecar.Args, "--issuer-config="+auth.DefaultIssuerConfigPath)
+
+			// the shared mounts slice is left untouched
+			suite.Require().Len(processorMounts, 1)
 		})
 	}
 }
@@ -2049,6 +2176,25 @@ func (suite *lazyTestSuite) TestCronTriggerWithFunctionAuthenticationBrowserMode
 	suite.Require().Contains(container.Args, headers.IguazioAuthenticatorKind+": sa")
 }
 
+// TestCronTriggerWithFunctionAuthenticationExternalMode verifies that an external function's CronJob is left
+// without authentication enrichment (the dashboard rejects such a trigger at deploy).
+func (suite *lazyTestSuite) TestCronTriggerWithFunctionAuthenticationExternalMode() {
+	function := suite.newFunctionWithHTTPAndCronTriggers("cron-external", map[string]interface{}{
+		auth.AttributeAuthenticationMode: string(auth.AuthenticationModeExternal),
+		auth.AttributeAuthentication: map[string]interface{}{
+			auth.AttributeExternal: map[string]interface{}{auth.AttributeIssuer: "my-issuer"},
+		},
+	})
+
+	pod := suite.createFunctionCronJob(function).Spec.JobTemplate.Spec.Template.Spec
+	container := pod.Containers[0]
+
+	suite.Require().NotContains(container.Args, "--expand-header")
+	suite.Require().Empty(pod.ServiceAccountName)
+	suite.Require().Nil(pod.AutomountServiceAccountToken)
+	suite.Require().Empty(container.Env)
+}
+
 // TestCronTriggerWithFunctionAuthenticationBasicAuthPlaintextPassword verifies that basicAuth credentials are passed
 // to curl through env vars, with a plaintext password kept as a literal env value.
 func (suite *lazyTestSuite) TestCronTriggerWithFunctionAuthenticationBasicAuthPlaintextPassword() {
@@ -2522,6 +2668,576 @@ func (suite *lazyTestSuite) TestResolveReadinessVerifierMaxWaitMs() {
 		suite.Run(testCase.name, func() {
 			function := &nuclioio.NuclioFunction{Status: functionconfig.Status{State: testCase.state}}
 			suite.Require().Equal(testCase.expectedMaxWaitMs, resolveReadinessVerifierMaxWaitMs(function))
+		})
+	}
+}
+
+// TestDefaultFunctionPodLabelsOnCreate verifies the platform default pod labels reach the deployment's pod template
+// only - the immutable selector and every other function resource must not carry them
+func (suite *lazyTestSuite) TestDefaultFunctionPodLabelsOnCreate() {
+	suite.setDefaultFunctionPodLabels(map[string]string{
+		"azure.workload.identity/use": "true",
+	})
+	function := suite.getFunctionInstanceWithDefaultPodLabelsTest("func-name")
+
+	resources := suite.createOrUpdateFunctionResources(function)
+
+	deployment, err := resources.Deployment()
+	suite.Require().NoError(err)
+	templateLabels := deployment.Spec.Template.Labels
+	suite.Require().Equal("true", templateLabels["azure.workload.identity/use"])
+	suite.Require().Equal("func-name", templateLabels[common.NuclioResourceLabelKeyFunctionName])
+	suite.Require().Equal("function", templateLabels[common.NuclioLabelKeyClass])
+	suite.Require().True(labels.SelectorFromSet(deployment.Spec.Selector.MatchLabels).Matches(labels.Set(templateLabels)),
+		"the pod template must keep matching the deployment selector")
+
+	suite.Require().NotContains(deployment.Spec.Selector.MatchLabels, "azure.workload.identity/use")
+	suite.Require().NotContains(deployment.Labels, "azure.workload.identity/use")
+	suite.Require().Equal("azure.workload.identity/use",
+		deployment.Annotations[common.NuclioAnnotationKeyDefaultFunctionPodLabels])
+
+	service, err := resources.Service()
+	suite.Require().NoError(err)
+	suite.Require().NotContains(service.Labels, "azure.workload.identity/use")
+	suite.Require().NotContains(service.Spec.Selector, "azure.workload.identity/use")
+
+	configMap, err := resources.ConfigMap()
+	suite.Require().NoError(err)
+	suite.Require().NotContains(configMap.Labels, "azure.workload.identity/use")
+}
+
+// TestDefaultFunctionPodLabelsFunctionLabelTakesPrecedence verifies a function label wins over a default of the same key
+func (suite *lazyTestSuite) TestDefaultFunctionPodLabelsFunctionLabelTakesPrecedence() {
+	suite.setDefaultFunctionPodLabels(map[string]string{
+		"team": "platform",
+	})
+	function := suite.getFunctionInstanceWithDefaultPodLabelsTest("func-name")
+	function.Labels = map[string]string{
+		"team": "data",
+	}
+
+	deployment := suite.createOrUpdateFunctionDeployment(function)
+	suite.Require().Equal("data", deployment.Spec.Template.Labels["team"])
+	suite.Require().Equal("data", deployment.Spec.Selector.MatchLabels["team"])
+}
+
+// TestDefaultFunctionPodLabelsEmpty verifies that without defaults the pod template labels are the function labels
+func (suite *lazyTestSuite) TestDefaultFunctionPodLabelsEmpty() {
+	for _, testCase := range []struct {
+		name      string
+		podLabels map[string]string
+	}{
+		{name: "nil"},
+		{name: "empty map", podLabels: map[string]string{}},
+	} {
+		suite.Run(testCase.name, func() {
+			suite.setDefaultFunctionPodLabels(testCase.podLabels)
+			function := suite.getFunctionInstanceWithDefaultPodLabelsTest("func-" + strings.ReplaceAll(testCase.name, " ", "-"))
+			function.Labels = map[string]string{
+				"team": "data",
+			}
+
+			deployment := suite.createOrUpdateFunctionDeployment(function)
+			suite.Require().Equal(deployment.Spec.Selector.MatchLabels, deployment.Spec.Template.Labels)
+
+			// the deployment object additionally carries the component label, which never reaches the pod template
+			suite.Require().Equal(map[string]string(labels.Merge(deployment.Spec.Template.Labels, labels.Set{
+				common.KubernetesLabelKeyComponent: common.NuclioLabelValueFunctionComponent,
+			})), deployment.Labels)
+		})
+	}
+}
+
+// TestDefaultFunctionPodLabelsAddedOnUpdate verifies a default added after the function was created reaches its pod
+// template on the next reconciliation, while the immutable selector is left untouched
+func (suite *lazyTestSuite) TestDefaultFunctionPodLabelsAddedOnUpdate() {
+	function := suite.getFunctionInstanceWithDefaultPodLabelsTest("func-name")
+
+	createdDeployment := suite.createOrUpdateFunctionDeployment(function)
+	suite.Require().NotContains(createdDeployment.Spec.Template.Labels, "azure.workload.identity/use")
+
+	suite.setDefaultFunctionPodLabels(map[string]string{
+		"azure.workload.identity/use": "true",
+	})
+
+	updatedDeployment := suite.createOrUpdateFunctionDeployment(function)
+	suite.Require().Equal("true", updatedDeployment.Spec.Template.Labels["azure.workload.identity/use"])
+	suite.Require().Equal(createdDeployment.Spec.Selector, updatedDeployment.Spec.Selector)
+	suite.Require().Equal(createdDeployment.Labels, updatedDeployment.Labels)
+}
+
+// TestDefaultFunctionPodLabelsChangedOrRemovedOnUpdate verifies that changing or removing a default changes or removes
+// the label on an existing function pod template, while labels that didn't come from the defaults are kept
+func (suite *lazyTestSuite) TestDefaultFunctionPodLabelsChangedOrRemovedOnUpdate() {
+	suite.setDefaultFunctionPodLabels(map[string]string{
+		"a": "1",
+		"b": "2",
+	})
+	function := suite.getFunctionInstanceWithDefaultPodLabelsTest("func-name")
+	createdDeployment := suite.createOrUpdateFunctionDeployment(function)
+	suite.Require().Equal("a,b", createdDeployment.Annotations[common.NuclioAnnotationKeyDefaultFunctionPodLabels])
+
+	suite.setDefaultFunctionPodLabels(map[string]string{
+		"a": "changed",
+	})
+	updatedDeployment := suite.createOrUpdateFunctionDeployment(function)
+	suite.Require().Equal("changed", updatedDeployment.Spec.Template.Labels["a"])
+	suite.Require().NotContains(updatedDeployment.Spec.Template.Labels, "b")
+	suite.Require().Equal("a", updatedDeployment.Annotations[common.NuclioAnnotationKeyDefaultFunctionPodLabels])
+
+	suite.setDefaultFunctionPodLabels(nil)
+	updatedDeployment = suite.createOrUpdateFunctionDeployment(function)
+	suite.Require().NotContains(updatedDeployment.Spec.Template.Labels, "a")
+	suite.Require().NotContains(updatedDeployment.Annotations, common.NuclioAnnotationKeyDefaultFunctionPodLabels)
+	suite.Require().Equal(createdDeployment.Spec.Selector.MatchLabels, updatedDeployment.Spec.Template.Labels)
+}
+
+// TestDefaultFunctionPodLabelsSelectorLabelsKeptOnUpdate verifies a recorded default label the deployment selector has
+// is never removed, so the pod template keeps matching the immutable selector
+func (suite *lazyTestSuite) TestDefaultFunctionPodLabelsSelectorLabelsKeptOnUpdate() {
+	function := suite.getFunctionInstanceWithDefaultPodLabelsTest("func-name")
+	createdDeployment := suite.createOrUpdateFunctionDeployment(function)
+
+	createdDeployment.Annotations[common.NuclioAnnotationKeyDefaultFunctionPodLabels] =
+		common.NuclioResourceLabelKeyFunctionName
+	_, err := suite.kubeClientSet.AppsV1().Deployments(function.Namespace).Update(suite.ctx,
+		createdDeployment,
+		metav1.UpdateOptions{})
+	suite.Require().NoError(err)
+
+	updatedDeployment := suite.createOrUpdateFunctionDeployment(function)
+	suite.Require().Equal("func-name", updatedDeployment.Spec.Template.Labels[common.NuclioResourceLabelKeyFunctionName])
+	suite.Require().True(labels.SelectorFromSet(updatedDeployment.Spec.Selector.MatchLabels).
+		Matches(labels.Set(updatedDeployment.Spec.Template.Labels)),
+		"the pod template must keep matching the deployment selector")
+}
+
+// TestDefaultFunctionPodLabelsFunctionLabelAddedLater verifies a label the function sets after a default of the same
+// key was applied takes the key over from the defaults
+func (suite *lazyTestSuite) TestDefaultFunctionPodLabelsFunctionLabelAddedLater() {
+	suite.setDefaultFunctionPodLabels(map[string]string{
+		"team": "platform",
+	})
+	function := suite.getFunctionInstanceWithDefaultPodLabelsTest("func-name")
+	createdDeployment := suite.createOrUpdateFunctionDeployment(function)
+	suite.Require().Equal("platform", createdDeployment.Spec.Template.Labels["team"])
+
+	function.Labels = map[string]string{
+		"team": "data",
+	}
+	updatedDeployment := suite.createOrUpdateFunctionDeployment(function)
+	suite.Require().NotEqual("platform", updatedDeployment.Spec.Template.Labels["team"])
+	suite.Require().NotContains(updatedDeployment.Annotations, common.NuclioAnnotationKeyDefaultFunctionPodLabels)
+}
+
+// TestDefaultFunctionPodLabelsNoChanges verifies reconciling a function with defaults repeatedly yields the same
+// deployment, so it doesn't roll the function pods
+func (suite *lazyTestSuite) TestDefaultFunctionPodLabelsNoChanges() {
+	suite.setDefaultFunctionPodLabels(map[string]string{
+		"azure.workload.identity/use": "true",
+		"team":                        "platform",
+	})
+	function := suite.getFunctionInstanceWithDefaultPodLabelsTest("func-name")
+	function.Labels = map[string]string{
+		"team": "data",
+	}
+
+	// fixed replicas, so the deployment replicas aren't resolved from the current deployment status on update
+	one := 1
+	function.Spec.Replicas = &one
+
+	createdDeployment := suite.createOrUpdateFunctionDeployment(function)
+	for i := 0; i < 10; i++ {
+		updatedDeployment := suite.createOrUpdateFunctionDeployment(function)
+		suite.Require().Empty(cmp.Diff(createdDeployment, updatedDeployment))
+	}
+}
+
+// TestDefaultFunctionPodLabelsWithAugmentedConfig verifies the defaults are added after a matching function augmented
+// config enriches the deployment: labels the augmented config adds to the selector are on the pod template too, the
+// augmented pod template labels win over the defaults, and the defaults never reach the selector
+func (suite *lazyTestSuite) TestDefaultFunctionPodLabelsWithAugmentedConfig() {
+	platformConfiguration, err := platformconfig.NewPlatformConfig("")
+	suite.Require().NoError(err)
+	platformConfiguration.Kube.DefaultFunctionPodLabels = map[string]string{
+		"default-label": "true",
+		"x":             "platform",
+	}
+	platformConfiguration.FunctionAugmentedConfigs = []platformconfig.LabelSelectorAndConfig{
+		{
+			LabelSelector: metav1.LabelSelector{
+				MatchLabels: map[string]string{
+					common.NuclioLabelKeyClass: "function",
+				},
+			},
+			Kubernetes: platformconfig.Kubernetes{
+				Deployment: &appsv1.Deployment{
+					Spec: appsv1.DeploymentSpec{
+						Selector: &metav1.LabelSelector{
+							MatchLabels: map[string]string{
+								"augmented-selector": "true",
+							},
+						},
+						Template: v1.PodTemplateSpec{
+							ObjectMeta: metav1.ObjectMeta{
+								Labels: map[string]string{
+									"augmented-template": "true",
+									"x":                  "augmented",
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+	suite.client.SetPlatformConfigurationProvider(&mockedPlatformConfigurationProvider{
+		platformConfiguration: platformConfiguration,
+	})
+	function := suite.getFunctionInstanceWithDefaultPodLabelsTest("func-name")
+
+	createdDeployment := suite.createOrUpdateFunctionDeployment(function)
+	updatedDeployment := suite.createOrUpdateFunctionDeployment(function)
+
+	for _, deployment := range []*appsv1.Deployment{createdDeployment, updatedDeployment} {
+		selectorLabels := deployment.Spec.Selector.MatchLabels
+		templateLabels := deployment.Spec.Template.Labels
+
+		suite.Require().Equal("true", selectorLabels["augmented-selector"])
+		suite.Require().True(labels.SelectorFromSet(selectorLabels).Matches(labels.Set(templateLabels)),
+			"the pod template must keep matching the deployment selector")
+		suite.Require().Equal("true", templateLabels["augmented-template"])
+		suite.Require().Equal("augmented", templateLabels["x"])
+		suite.Require().Equal("true", templateLabels["default-label"])
+		suite.Require().NotContains(selectorLabels, "default-label")
+	}
+	suite.Require().Equal(createdDeployment.Spec.Selector, updatedDeployment.Spec.Selector)
+}
+
+// TestDefaultFunctionPodLabelsWithAugmentedConfigOnUpdate verifies the augmented pod template labels win over the
+// defaults on update as on create, when both are configured after the function was created
+func (suite *lazyTestSuite) TestDefaultFunctionPodLabelsWithAugmentedConfigOnUpdate() {
+	function := suite.getFunctionInstanceWithDefaultPodLabelsTest("func-name")
+	createdDeployment := suite.createOrUpdateFunctionDeployment(function)
+	suite.Require().NotContains(createdDeployment.Spec.Template.Labels, "x")
+
+	platformConfiguration := suite.client.platformConfigurationProvider.GetPlatformConfiguration()
+	platformConfiguration.Kube.DefaultFunctionPodLabels = map[string]string{
+		"default-label": "true",
+		"x":             "platform",
+	}
+	platformConfiguration.FunctionAugmentedConfigs = []platformconfig.LabelSelectorAndConfig{
+		{
+			LabelSelector: metav1.LabelSelector{
+				MatchLabels: map[string]string{
+					common.NuclioLabelKeyClass: "function",
+				},
+			},
+			Kubernetes: platformconfig.Kubernetes{
+				Deployment: &appsv1.Deployment{
+					Spec: appsv1.DeploymentSpec{
+						Template: v1.PodTemplateSpec{
+							ObjectMeta: metav1.ObjectMeta{
+								Labels: map[string]string{
+									"x": "augmented",
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+	defer func() {
+		platformConfiguration.Kube.DefaultFunctionPodLabels = nil
+		platformConfiguration.FunctionAugmentedConfigs = nil
+	}()
+
+	updatedDeployment := suite.createOrUpdateFunctionDeployment(function)
+	suite.Require().Equal("augmented", updatedDeployment.Spec.Template.Labels["x"])
+	suite.Require().Equal("true", updatedDeployment.Spec.Template.Labels["default-label"])
+	suite.Require().Equal("default-label",
+		updatedDeployment.Annotations[common.NuclioAnnotationKeyDefaultFunctionPodLabels])
+}
+
+// TestDefaultFunctionPodLabelsNotOnCronTriggerCronJob verifies the cron trigger CronJob pods don't get the defaults,
+// while the function pods do
+func (suite *lazyTestSuite) TestDefaultFunctionPodLabelsNotOnCronTriggerCronJob() {
+	suite.setKubeCronTriggerMode()
+	suite.setDefaultFunctionPodLabels(map[string]string{
+		"azure.workload.identity/use": "true",
+	})
+
+	cronJob := suite.deployFunctionWithCronTrigger("test-func", map[string]interface{}{
+		"schedule": "*/1 * * * *",
+	})
+	suite.Require().NotContains(cronJob.Labels, "azure.workload.identity/use")
+	suite.Require().NotContains(cronJob.Spec.JobTemplate.Labels, "azure.workload.identity/use")
+	suite.Require().NotContains(cronJob.Spec.JobTemplate.Spec.Template.Labels, "azure.workload.identity/use")
+
+	deployments, err := suite.kubeClientSet.AppsV1().Deployments("").List(suite.ctx, metav1.ListOptions{})
+	suite.Require().NoError(err)
+	suite.Require().Len(deployments.Items, 1)
+	suite.Require().Equal("true", deployments.Items[0].Spec.Template.Labels["azure.workload.identity/use"])
+}
+
+func (suite *lazyTestSuite) setDefaultFunctionPodLabels(podLabels map[string]string) {
+	suite.client.platformConfigurationProvider.GetPlatformConfiguration().Kube.DefaultFunctionPodLabels = podLabels
+}
+
+func (suite *lazyTestSuite) getFunctionInstanceWithDefaultPodLabelsTest(functionName string) *nuclioio.NuclioFunction {
+	function := suite.getFunctionInstanceWithDefaultProbes(functionName)
+	function.Namespace = "test-namespace"
+	return function
+}
+
+func (suite *lazyTestSuite) createOrUpdateFunctionResources(function *nuclioio.NuclioFunction) Resources {
+	resources, err := suite.client.CreateOrUpdate(suite.ctx, function)
+	suite.Require().NoError(err)
+	return resources
+}
+
+func (suite *lazyTestSuite) createOrUpdateFunctionDeployment(function *nuclioio.NuclioFunction) *appsv1.Deployment {
+	deployment, err := suite.createOrUpdateFunctionResources(function).Deployment()
+	suite.Require().NoError(err)
+	return deployment
+}
+
+func (suite *lazyTestSuite) TestDeploymentComponentLabel() {
+	functionInstance := suite.getFunctionInstanceWithDefaultProbes("func-name")
+	functionInstance.Labels = map[string]string{
+		common.KubernetesLabelKeyComponent: "user-component",
+	}
+
+	resources, err := suite.client.CreateOrUpdate(suite.ctx, functionInstance)
+	suite.Require().NoError(err)
+	deployment, err := resources.Deployment()
+	suite.Require().NoError(err)
+	service, err := resources.Service()
+	suite.Require().NoError(err)
+
+	// the Deployment object carries the component label, overriding the user value
+	suite.Require().Equal(common.NuclioLabelValueFunctionComponent,
+		deployment.Labels[common.KubernetesLabelKeyComponent])
+
+	// selectors and pod labels keep the function labels as they were
+	suite.Require().Equal("user-component",
+		deployment.Spec.Selector.MatchLabels[common.KubernetesLabelKeyComponent])
+	suite.Require().Equal("user-component",
+		deployment.Spec.Template.Labels[common.KubernetesLabelKeyComponent])
+	suite.Require().Equal("user-component",
+		service.Spec.Selector[common.KubernetesLabelKeyComponent])
+}
+
+func (suite *lazyTestSuite) TestDeploymentComponentLabelOnUpdate() {
+	functionInstance := suite.getFunctionInstanceWithDefaultProbes("func-name")
+
+	resources, err := suite.client.CreateOrUpdate(suite.ctx, functionInstance)
+	suite.Require().NoError(err)
+	deployment, err := resources.Deployment()
+	suite.Require().NoError(err)
+
+	// simulate a Deployment created before the component label existed
+	delete(deployment.Labels, common.KubernetesLabelKeyComponent)
+	_, err = suite.kubeClientSet.AppsV1().
+		Deployments(deployment.Namespace).
+		Update(suite.ctx, deployment, metav1.UpdateOptions{})
+	suite.Require().NoError(err)
+	selectorBeforeUpdate := deployment.Spec.Selector.DeepCopy()
+
+	resources, err = suite.client.CreateOrUpdate(suite.ctx, functionInstance)
+	suite.Require().NoError(err)
+	updatedDeployment, err := resources.Deployment()
+	suite.Require().NoError(err)
+
+	suite.Require().Equal(common.NuclioLabelValueFunctionComponent,
+		updatedDeployment.Labels[common.KubernetesLabelKeyComponent])
+	suite.Require().Equal(selectorBeforeUpdate, updatedDeployment.Spec.Selector)
+	suite.Require().NotContains(updatedDeployment.Spec.Template.Labels, common.KubernetesLabelKeyComponent)
+}
+
+func (suite *lazyTestSuite) TestDeploymentReadinessTimeoutAnnotation() {
+	for _, testCase := range []struct {
+		name                    string
+		readinessTimeoutSeconds int
+		functionAnnotations     map[string]string
+		expectedValue           string
+	}{
+		{
+			name:                    "function-timeout",
+			readinessTimeoutSeconds: 500,
+			expectedValue:           "500",
+		},
+		{
+			name:          "platform-default",
+			expectedValue: strconv.Itoa(platformconfig.DefaultFunctionReadinessTimeoutSeconds),
+		},
+		{
+			name:                    "user-annotation-overridden",
+			readinessTimeoutSeconds: 500,
+			functionAnnotations: map[string]string{
+				common.NuclioAnnotationKeyReadinessTimeoutSeconds: "1",
+			},
+			expectedValue: "500",
+		},
+	} {
+		suite.Run(testCase.name, func() {
+			functionInstance := suite.getFunctionInstanceWithDefaultProbes(testCase.name)
+			functionInstance.Spec.ReadinessTimeoutSeconds = testCase.readinessTimeoutSeconds
+			functionInstance.Annotations = testCase.functionAnnotations
+
+			resources, err := suite.client.CreateOrUpdate(suite.ctx, functionInstance)
+			suite.Require().NoError(err)
+			deployment, err := resources.Deployment()
+			suite.Require().NoError(err)
+
+			suite.Require().Equal(testCase.expectedValue,
+				deployment.Annotations[common.NuclioAnnotationKeyReadinessTimeoutSeconds])
+
+			// function annotations are also copied to the pod template, so only check it when there are none
+			if testCase.functionAnnotations == nil {
+				suite.Require().NotContains(deployment.Spec.Template.Annotations,
+					common.NuclioAnnotationKeyReadinessTimeoutSeconds)
+			}
+		})
+	}
+}
+
+func (suite *lazyTestSuite) TestDeploymentReadinessTimeoutAnnotationOnUpdate() {
+	functionInstance := suite.getFunctionInstanceWithDefaultProbes("func-name")
+
+	_, err := suite.client.CreateOrUpdate(suite.ctx, functionInstance)
+	suite.Require().NoError(err)
+
+	functionInstance.Spec.ReadinessTimeoutSeconds = 500
+	resources, err := suite.client.CreateOrUpdate(suite.ctx, functionInstance)
+	suite.Require().NoError(err)
+	updatedDeployment, err := resources.Deployment()
+	suite.Require().NoError(err)
+
+	suite.Require().Equal("500", updatedDeployment.Annotations[common.NuclioAnnotationKeyReadinessTimeoutSeconds])
+}
+
+func (suite *lazyTestSuite) TestWaitFunctionDeploymentReadinessRollout() {
+	one := int32(1)
+	zero := int32(0)
+
+	for _, testCase := range []struct {
+		name          string
+		generation    int64
+		replicas      *int32
+		status        appsv1.DeploymentStatus
+		expectedReady bool
+	}{
+		{
+			name:       "oldPodKeepsDeploymentAvailableWhileNewPodStarts",
+			generation: 2,
+			replicas:   &one,
+			status: appsv1.DeploymentStatus{
+				ObservedGeneration: 2,
+				Replicas:           2,
+				UpdatedReplicas:    1,
+				AvailableReplicas:  1,
+			},
+		},
+		{
+			name:       "oldPodStillRunningAfterNewPodIsAvailable",
+			generation: 2,
+			replicas:   &one,
+			status: appsv1.DeploymentStatus{
+				ObservedGeneration: 2,
+				Replicas:           2,
+				UpdatedReplicas:    1,
+				AvailableReplicas:  2,
+			},
+		},
+		{
+			name:       "generationNotObservedYet",
+			generation: 2,
+			replicas:   &one,
+			status: appsv1.DeploymentStatus{
+				ObservedGeneration: 1,
+				Replicas:           1,
+				UpdatedReplicas:    1,
+				AvailableReplicas:  1,
+			},
+		},
+		{
+			name:       "rolloutComplete",
+			generation: 2,
+			replicas:   &one,
+			status: appsv1.DeploymentStatus{
+				ObservedGeneration: 2,
+				Replicas:           1,
+				UpdatedReplicas:    1,
+				AvailableReplicas:  1,
+			},
+			expectedReady: true,
+		},
+		{
+			name:       "replicasUnsetDefaultsToOne",
+			generation: 1,
+			status: appsv1.DeploymentStatus{
+				ObservedGeneration: 1,
+				Replicas:           1,
+				UpdatedReplicas:    1,
+				AvailableReplicas:  1,
+			},
+			expectedReady: true,
+		},
+		{
+			name:       "scaledToZero",
+			generation: 3,
+			replicas:   &zero,
+			status: appsv1.DeploymentStatus{
+				ObservedGeneration: 3,
+			},
+			expectedReady: true,
+		},
+	} {
+		suite.Run(testCase.name, func() {
+			functionInstance := &nuclioio.NuclioFunction{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "rollout-function",
+					Namespace: "test-namespace",
+				},
+			}
+
+			testCase.status.Conditions = []appsv1.DeploymentCondition{
+				{
+					Type:   appsv1.DeploymentAvailable,
+					Status: v1.ConditionTrue,
+					Reason: "MinimumReplicasAvailable",
+				},
+			}
+			deployment := &appsv1.Deployment{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:       platformkube.DeploymentNameFromFunctionName(functionInstance.Name),
+					Namespace:  functionInstance.Namespace,
+					Generation: testCase.generation,
+				},
+				Spec:   appsv1.DeploymentSpec{Replicas: testCase.replicas},
+				Status: testCase.status,
+			}
+			_, err := suite.kubeClientSet.AppsV1().
+				Deployments(functionInstance.Namespace).
+				Create(suite.ctx, deployment, metav1.CreateOptions{})
+			suite.Require().NoError(err)
+			defer func() {
+				err := suite.kubeClientSet.AppsV1().
+					Deployments(functionInstance.Namespace).
+					Delete(suite.ctx, deployment.Name, metav1.DeleteOptions{})
+				suite.Require().NoError(err)
+			}()
+
+			state, err := suite.client.waitFunctionDeploymentReadiness(suite.ctx, functionInstance, time.Now())
+			if testCase.expectedReady {
+				suite.Require().NoError(err)
+				suite.Require().Equal(functionconfig.FunctionStateReady, state)
+			} else {
+				suite.Require().Error(err)
+				suite.Require().Empty(state)
+			}
 		})
 	}
 }

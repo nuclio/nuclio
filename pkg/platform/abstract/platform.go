@@ -428,6 +428,17 @@ func (ap *Platform) ValidateCreateFunctionOptionsAgainstExistingFunctionConfig(c
 			"apiGateways", existingFunctionConfig.Status.APIGateways)
 		return nuclio.NewErrBadRequest("Cannot disable function while used by an API gateway")
 	}
+
+	// only validate labels that are new or changed
+	var existingLabels map[string]string
+	if existingFunctionConfig != nil {
+		existingLabels = existingFunctionConfig.Meta.Labels
+	}
+	if err := utils.ValidateLabelsNotForbidden(createFunctionOptions.FunctionConfig.Meta.Labels,
+		existingLabels,
+		ap.Config.Kube.ForbiddenFunctionLabels); err != nil {
+		return errors.Wrap(err, "Function labels validation failed")
+	}
 	return nil
 }
 
@@ -999,6 +1010,12 @@ func (ap *Platform) ListProjectStates(_ context.Context,
 func (ap *Platform) GetProjectState(_ context.Context,
 	_ *platform.GetProjectStateOptions) (*platform.Project2PCState, error) {
 	return nil, platform.ErrUnsupportedMethod
+}
+
+// GetProjectTrustedIssuers returns no issuers by default; only the kube platform overrides it.
+func (ap *Platform) GetProjectTrustedIssuers(_ context.Context,
+	_ *platform.GetProjectTrustedIssuersOptions) ([]string, error) {
+	return []string{}, nil
 }
 
 // CreateAPIGateway creates and deploys a new api gateway

@@ -24,6 +24,8 @@
 * Headers:
     * `x-nuclio-function-namespace`: Namespace (required)
     * `x-nuclio-project-name`: Filter by project name (optional)
+    * `x-nuclio-issuer-name`: Filter by trusted issuer name, the issuer an `external` authentication function uses (optional, requires `x-nuclio-project-name`)
+    * `x-nuclio-counter`: When `true`, return only the number of functions matching the filters, instead of the functions (optional)
 
 #### Response
 
@@ -81,6 +83,17 @@
       "state": "building"
     }
   }
+}
+```
+
+#### Response with `x-nuclio-counter`
+
+* Status code: 200
+* Body:
+
+```json
+{
+  "count": 2
 }
 ```
 
