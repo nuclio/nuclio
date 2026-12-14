@@ -17,6 +17,7 @@ limitations under the License.
 package auth
 
 import (
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -184,7 +185,7 @@ func FunctionAuthConfigFromAttributes(attributes map[string]interface{}, default
 // IssuerConfigMapName returns the name of the ConfigMap holding a project's trusted issuers, built from the
 // platform-configured prefix. Each issuer is a key in it, named after the issuer.
 func IssuerConfigMapName(prefix string, projectName string) string {
-	return prefix + projectName
+	return fmt.Sprintf("%s-%s", prefix, projectName)
 }
 
 // FunctionLevelAuthenticationModes are the authentication modes valid for an HTTP trigger's

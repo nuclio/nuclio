@@ -575,7 +575,7 @@ func (sfc *SensitiveFieldsConfig) CompileSensitiveFieldsRegex() []*regexp.Regexp
 const DefaultIssuerPollInterval = 10 * time.Second
 
 // DefaultIssuerConfigMapPrefix is used when IssuerConfigMapPrefix is empty.
-const DefaultIssuerConfigMapPrefix = "nuclio-project-trusted-issuers-"
+const DefaultIssuerConfigMapPrefix = "nuclio-project-trusted-issuers"
 
 // Defaults of the auth-proxy sidecar's key caches, used when the matching setting is empty or invalid.
 const (
