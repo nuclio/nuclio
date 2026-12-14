@@ -3939,7 +3939,7 @@ func (suite *APIGatewayKubePlatformTestSuite) TestGetAPIGatewayUpstreamFunctions
 	upstreamFunctions, err := suite.platform.getAPIGatewayUpstreamFunctions(suite.ctx, apiGatewayConfig, true)
 
 	suite.Require().Error(err, "Upstream function project must match the gateway project")
-	suite.Require().Contains(errors.RootCause(err).Error(), "API gateway and function projects mismatch")
+	suite.Require().Contains(errors.RootCause(err).Error(), "Upstream function not found in project")
 	suite.Require().Empty(upstreamFunctions)
 }
 
@@ -4493,7 +4493,7 @@ func (suite *APIGatewayKubePlatformTestSuite) TestCreateAPIGatewayWhenFunctionIn
 	})
 
 	suite.Require().Error(err, "Upstream function project must match the gateway project")
-	suite.Require().Contains(errors.RootCause(err).Error(), "API gateway and function projects mismatch")
+	suite.Require().Contains(errors.RootCause(err).Error(), "Upstream function not found in project")
 	suite.nuclioAPIGatewayInterfaceMock.AssertNotCalled(suite.T(), "Create", mock.Anything, mock.Anything, mock.Anything)
 }
 
@@ -4518,7 +4518,7 @@ func (suite *APIGatewayKubePlatformTestSuite) TestUpdateAPIGatewayWhenFunctionIn
 	})
 
 	suite.Require().Error(err, "Upstream function project must match the gateway project")
-	suite.Require().Contains(errors.RootCause(err).Error(), "API gateway and function projects mismatch")
+	suite.Require().Contains(errors.RootCause(err).Error(), "Upstream function not found in project")
 	suite.nuclioAPIGatewayInterfaceMock.AssertNotCalled(suite.T(), "Update", mock.Anything, mock.Anything, mock.Anything)
 }
 
