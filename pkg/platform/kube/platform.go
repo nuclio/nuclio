@@ -2894,7 +2894,7 @@ func (p *Platform) getAPIGatewayUpstreamFunctions(ctx context.Context,
 
 			if function.Labels[common.NuclioResourceLabelKeyProjectName] !=
 				apiGateway.Meta.Labels[common.NuclioResourceLabelKeyProjectName] {
-				return nuclio.NewErrBadRequest(fmt.Sprintf("Function does not belong to the api gateway project; function: %s",
+				return nuclio.NewErrBadRequest(fmt.Sprintf("API gateway and function projects mismatch; function: %s",
 					upstream.NuclioFunction.Name))
 			}
 
