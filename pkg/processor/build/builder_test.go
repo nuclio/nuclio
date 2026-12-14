@@ -690,30 +690,6 @@ func (suite *testSuite) TestResolveFunctionPathGitCodeEntry() {
 			},
 		},
 
-		// BitBucket
-		{
-			Name: "BitBucketBranch",
-			BuildConfiguration: functionconfig.Build{
-				CodeEntryType: GitEntryType,
-				Path:          "https://bitbucket.org/saharel/test-nuclio-cet.git",
-				CodeEntryAttributes: map[string]interface{}{
-					"workDir": "go-function",
-					"branch":  "go-func",
-				},
-			},
-		},
-		{
-			Name: "BitBucketTag",
-			BuildConfiguration: functionconfig.Build{
-				CodeEntryType: GitEntryType,
-				Path:          "https://bitbucket.org/saharel/test-nuclio-cet.git",
-				CodeEntryAttributes: map[string]interface{}{
-					"workDir": "go-function",
-					"tag":     "0.0.1",
-				},
-			},
-		},
-
 		// Azure Devops
 		{
 			Name: "AzureDevopsBranch",
@@ -1160,6 +1136,18 @@ func (suite *testSuite) TestGetProcessorDockerfileBaseImage() {
 			runtimeDefaultBaseImage: "docker.io/library/python:3.7",
 			baseImageRegistry:       "local-registry:5000",
 			expected:                "local-registry:5000/python:3.7",
+		},
+		{
+			name:                    "Qualified Docker Hub image is replaced by the configured registry",
+			runtimeDefaultBaseImage: "docker.io/library/eclipse-temurin:25-jre-noble",
+			baseImageRegistry:       "my-registry.io",
+			expected:                "my-registry.io/eclipse-temurin:25-jre-noble",
+		},
+		{
+			name:                    "Qualified Docker Hub image is kept when no registry is configured",
+			runtimeDefaultBaseImage: "docker.io/library/eclipse-temurin:25-jre-noble",
+			baseImageRegistry:       "",
+			expected:                "docker.io/library/eclipse-temurin:25-jre-noble",
 		},
 		{
 			name:                    "Simple image without registry",

@@ -1012,6 +1012,12 @@ func (ap *Platform) GetProjectState(_ context.Context,
 	return nil, platform.ErrUnsupportedMethod
 }
 
+// GetProjectTrustedIssuers returns no issuers by default; only the kube platform overrides it.
+func (ap *Platform) GetProjectTrustedIssuers(_ context.Context,
+	_ *platform.GetProjectTrustedIssuersOptions) ([]string, error) {
+	return []string{}, nil
+}
+
 // CreateAPIGateway creates and deploys a new api gateway
 func (ap *Platform) CreateAPIGateway(ctx context.Context, createAPIGatewayOptions *platform.CreateAPIGatewayOptions) error {
 	return platform.ErrUnsupportedMethod

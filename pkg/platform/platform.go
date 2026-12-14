@@ -149,6 +149,10 @@ type Platform interface {
 	// CAS-witness refresh between reconciliation sweeps.
 	GetProjectState(ctx context.Context, options *GetProjectStateOptions) (*Project2PCState, error)
 
+	// GetProjectTrustedIssuers returns the sorted names of the project's trusted issuers, to callers allowed to
+	// create functions in the project.
+	GetProjectTrustedIssuers(ctx context.Context, options *GetProjectTrustedIssuersOptions) ([]string, error)
+
 	//
 	// Function event
 	//

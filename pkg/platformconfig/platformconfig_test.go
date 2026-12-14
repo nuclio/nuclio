@@ -931,6 +931,12 @@ func (suite *PlatformConfigTestSuite) TestEnrichRuntimeBaseImages() {
 	}
 }
 
+func (suite *PlatformConfigTestSuite) TestDefaultJavaRuntimeBaseImageIsRegistryQualified() {
+	config := Config{}
+	suite.Require().Equal("docker.io/library/eclipse-temurin:25-jre-noble",
+		config.getDefaultRuntimeBaseImages()[common.RuntimeJava])
+}
+
 func (suite *PlatformConfigTestSuite) getTestExpectedRuntimeBaseImages(testRuntimeBaseImages map[string]string) map[string]string {
 	config := Config{}
 	expectedImages := config.getDefaultRuntimeBaseImages()

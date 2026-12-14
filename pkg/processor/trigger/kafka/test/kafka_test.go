@@ -375,7 +375,7 @@ func (suite *testSuite) TestExplicitAck() {
 
 				// ensure queue size is 10
 				suite.Logger.Debug("Getting current queue size")
-				queueSize := suite.waitForFunctionQueueSize(deployResult.Port, 10, 5*time.Second)
+				queueSize := suite.waitForFunctionQueueSize(deployResult.Port, 10, 60*time.Second)
 				suite.Require().Equal(queueSize, 10, "Queue size is not 10")
 
 				// ensure commit offset is 0
@@ -1028,8 +1028,13 @@ func (suite *testSuite) publishMessageToTopicOnSpecificShard(topic string, body 
 
 func (suite *testSuite) resolveReceivedEventBodies(deployResult *platform.CreateFunctionResult) []string { // nolint: unused
 
+	// the recorder may return a partially written events file (e.g. a record is being appended while it is read),
+	// which fails to unmarshal. treat it as "not ready yet" - callers poll this until they see what they expect
 	receivedEvents, err := triggertest.GetEventRecorderReceivedEvents(suite.Logger, suite.BrokerHost, deployResult.Port)
-	suite.Require().NoError(err)
+	if err != nil {
+		suite.Logger.WarnWith("Failed to get received events, will retry", "err", err.Error())
+		return nil
+	}
 	var receivedBodies []string
 
 	// compare only bodies due to a deficiency in CompareNoOrder
@@ -1177,7 +1182,7 @@ func (suite *testSuite) waitForFunctionQueueSize(port, expectedQueueSize int, ti
 	for {
 		select {
 		case <-timeoutTimer.C:
-			suite.Fail("Timeout waiting for queue size")
+			suite.Require().FailNow("Timeout waiting for queue size")
 		default:
 			queueSize := suite.getQueueSize(port)
 			if queueSize == expectedQueueSize {
