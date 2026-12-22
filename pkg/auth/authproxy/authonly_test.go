@@ -25,6 +25,7 @@ import (
 	"testing"
 
 	"github.com/nuclio/nuclio/pkg/auth"
+	"github.com/nuclio/nuclio/pkg/auth/configReloader"
 	"github.com/nuclio/nuclio/pkg/common"
 	"github.com/nuclio/nuclio/pkg/common/headers"
 	"github.com/nuclio/nuclio/pkg/functionconfig"
@@ -35,7 +36,9 @@ import (
 	"github.com/nuclio/logger"
 	nucliozap "github.com/nuclio/zap"
 	"github.com/stretchr/testify/suite"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	k8sfake "k8s.io/client-go/kubernetes/fake"
 )
 
@@ -44,6 +47,9 @@ const (
 	testIssuerConfigMapPrefix = "test-issuers"
 	testSigninURL             = "https://signin.example.com/oauth2/start"
 	testFunctionName          = "test-function"
+	projectName               = "my-project"
+	issuerName                = "my-issuer"
+	configMapName             = testIssuerConfigMapPrefix + "-" + projectName
 )
 
 type AuthOnlyTestSuite struct {
@@ -271,6 +277,75 @@ func (suite *AuthOnlyTestSuite) TestGetAuthSpecProjectName() {
 			suite.Require().NoError(err)
 			suite.Require().Equal(testCase.mode, authConfig.Mode)
 			suite.Require().Equal(testCase.expectedProjectName, authConfig.ProjectName)
+		})
+	}
+}
+
+// TestGetIssuer verifies that getIssuer reads the issuer entry from the project's ConfigMap, and fails when the
+// ConfigMap, the issuer's key or a valid entry is missing.
+func (suite *AuthOnlyTestSuite) TestGetIssuer() {
+	newConfigMap := func(data map[string]string) *corev1.ConfigMap {
+		return &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Name: configMapName, Namespace: testNamespace},
+			Data:       data,
+		}
+	}
+
+	for _, testCase := range []struct {
+		name        string
+		configMap   *corev1.ConfigMap
+		expectError string
+	}{
+		{
+			name: "issuer found",
+			configMap: newConfigMap(map[string]string{
+				issuerName: `{"issuer_name": "my-issuer", "issuer_url": "https://idp.example.com", "audiences": ["api"]}`,
+			}),
+		},
+		{
+			name:        "ConfigMap missing",
+			expectError: "Issuers ConfigMap of the project is missing",
+		},
+		{
+			name:        "issuer key missing",
+			configMap:   newConfigMap(map[string]string{"other-issuer": `{"issuer_url": "https://idp.example.com"}`}),
+			expectError: "Issuer is not defined in the project",
+		},
+		{
+			name:        "invalid JSON",
+			configMap:   newConfigMap(map[string]string{issuerName: `{not json`}),
+			expectError: "Failed to read issuer entry",
+		},
+		{
+			name:        "issuer URL is not https",
+			configMap:   newConfigMap(map[string]string{issuerName: `{"issuer_url": "http://idp.example.com"}`}),
+			expectError: "Failed to read issuer entry",
+		},
+	} {
+		suite.Run(testCase.name, func() {
+			var kubeObjects []runtime.Object
+			if testCase.configMap != nil {
+				kubeObjects = append(kubeObjects, testCase.configMap)
+			}
+			kubeClientSet := kubeclient.NewClientWithRetryFromClient(k8sfake.NewClientset(kubeObjects...))
+			authenticator, err := NewAuthOnlyAuthenticator(suite.logger, "http://auth-url.example.com", "", auth.KindIguazioV4, nuclioiofake.NewSimpleClientset(), kubeClientSet, testNamespace, testIssuerConfigMapPrefix, nil)
+			suite.Require().NoError(err)
+
+			issuer, err := authenticator.(*authOnlyAuthenticator).getIssuer(context.Background(), auth.FunctionAuthConfig{
+				Mode:           auth.AuthenticationModeExternal,
+				ExternalIssuer: issuerName,
+				ProjectName:    projectName,
+			})
+			if testCase.expectError != "" {
+				suite.Require().Error(err)
+				suite.Require().Contains(err.Error(), testCase.expectError)
+				return
+			}
+			suite.Require().NoError(err)
+			suite.Require().Equal("my-issuer", issuer.IssuerName)
+			suite.Require().Equal("https://idp.example.com", issuer.IssuerURL)
+			suite.Require().Equal([]string{"api"}, issuer.Audiences)
+			suite.Require().Equal(configReloader.DefaultIdentityClaim, issuer.IdentityClaim)
 		})
 	}
 }

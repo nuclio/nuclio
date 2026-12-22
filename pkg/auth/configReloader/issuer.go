@@ -142,7 +142,7 @@ func (r *Reloader) reload(ctx context.Context) error {
 	}
 	r.checkedInfo = info
 
-	config, err := parseConfig(content)
+	config, err := ParseConfig(content)
 	if err != nil {
 		return errors.Wrapf(err, "Invalid issuer entry '%s'", r.path)
 	}
@@ -166,7 +166,8 @@ func (r *Reloader) reload(ctx context.Context) error {
 	return nil
 }
 
-func parseConfig(content []byte) (*Config, error) {
+// ParseConfig parses and validates the content of an issuer entry, and defaults its identity claim.
+func ParseConfig(content []byte) (*Config, error) {
 	config := &Config{}
 	if err := json.Unmarshal(content, config); err != nil {
 		return nil, errors.Wrap(err, "Failed to parse issuer entry")
