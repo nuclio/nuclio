@@ -19,11 +19,13 @@ limitations under the License.
 package authproxy
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
 	"github.com/nuclio/nuclio/pkg/auth"
+	"github.com/nuclio/nuclio/pkg/common"
 	"github.com/nuclio/nuclio/pkg/common/headers"
 	"github.com/nuclio/nuclio/pkg/functionconfig"
 	nuclioio "github.com/nuclio/nuclio/pkg/platform/kube/apis/nuclio.io/v1beta1"
@@ -41,6 +43,7 @@ const (
 	testNamespace             = "test-namespace"
 	testIssuerConfigMapPrefix = "test-issuers"
 	testSigninURL             = "https://signin.example.com/oauth2/start"
+	testFunctionName          = "test-function"
 )
 
 type AuthOnlyTestSuite struct {
@@ -216,6 +219,60 @@ func (suite *AuthOnlyTestSuite) TestGetAuthSpecFunctionNotFound() {
 	suite.Require().False(authenticator.Authenticate(recorder, request))
 	suite.Require().Equal(http.StatusForbidden, recorder.Code)
 	suite.Require().Equal(0, stub.callCount)
+}
+
+// TestGetAuthSpecProjectName verifies that getAuthSpec returns the project name of an external-mode function
+// from its project label, fails closed when the label is missing, and leaves other modes without a project name.
+func (suite *AuthOnlyTestSuite) TestGetAuthSpecProjectName() {
+	for _, testCase := range []struct {
+		name                string
+		mode                auth.AuthenticationMode
+		labels              map[string]string
+		expectedProjectName string
+		expectError         bool
+	}{
+		{
+			name:                "external mode, label present",
+			mode:                auth.AuthenticationModeExternal,
+			labels:              map[string]string{common.NuclioResourceLabelKeyProjectName: "my-project"},
+			expectedProjectName: "my-project",
+		},
+		{
+			name:        "external mode, label missing",
+			mode:        auth.AuthenticationModeExternal,
+			labels:      map[string]string{"other-label": "value"},
+			expectError: true,
+		},
+		{
+			name:   "api mode ignores the label",
+			mode:   auth.AuthenticationModeAPI,
+			labels: map[string]string{common.NuclioResourceLabelKeyProjectName: "my-project"},
+		},
+	} {
+		suite.Run(testCase.name, func() {
+			function := newHTTPTriggerFunction(testFunctionName, testNamespace, map[string]interface{}{
+				"authenticationMode": testCase.mode,
+				"authentication": map[string]interface{}{
+					"external": map[string]interface{}{"issuer": "test-issuer"},
+				},
+			})
+			function.Labels = testCase.labels
+
+			kubeClientSet := kubeclient.NewClientWithRetryFromClient(k8sfake.NewClientset())
+			nuclioClientSet := nuclioiofake.NewSimpleClientset(function)
+			authenticator, err := NewAuthOnlyAuthenticator(suite.logger, "http://auth-url.example.com", "", auth.KindIguazioV4, nuclioClientSet, kubeClientSet, testNamespace, testIssuerConfigMapPrefix, nil)
+			suite.Require().NoError(err)
+
+			authConfig, err := authenticator.(*authOnlyAuthenticator).getAuthSpec(context.Background(), testFunctionName)
+			if testCase.expectError {
+				suite.Require().Error(err)
+				return
+			}
+			suite.Require().NoError(err)
+			suite.Require().Equal(testCase.mode, authConfig.Mode)
+			suite.Require().Equal(testCase.expectedProjectName, authConfig.ProjectName)
+		})
+	}
 }
 
 func TestAuthOnlyTestSuite(t *testing.T) {
