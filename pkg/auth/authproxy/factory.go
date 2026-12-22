@@ -17,6 +17,9 @@ limitations under the License.
 package authproxy
 
 import (
+	"context"
+	"time"
+
 	"github.com/nuclio/nuclio/pkg/auth"
 	"github.com/nuclio/nuclio/pkg/auth/configReloader"
 	"github.com/nuclio/nuclio/pkg/auth/jwtvalidator"
@@ -28,27 +31,50 @@ import (
 	"github.com/nuclio/logger"
 )
 
-// NewAuthenticator creates the topology-appropriate Authenticator. For reverseProxy mode,
-// staticAuthConfig, issuerConfigReloader and cacheConfig are used and the kube parameters are ignored. For authOnly mode,
-// nuclioClientSet, kubeClientSet, and namespace are required.
-func NewAuthenticator(
-	parentLogger logger.Logger,
-	mode auth.ProxyMode,
-	authURL string,
-	signinURL string,
-	authKind auth.Kind,
-	staticAuthConfig auth.FunctionAuthConfig,
-	issuerConfigReloader *configReloader.Reloader,
-	jwtCacheConfig *jwtvalidator.CacheConfig,
-	kubeconfigPath string,
-	namespace string,
-) (Authenticator, error) {
-	switch mode {
+// AuthenticatorConfig holds the values NewAuthenticator needs; each topology reads only its own fields.
+type AuthenticatorConfig struct {
+	Mode      auth.ProxyMode
+	AuthURL   string
+	SigninURL string
+	AuthKind  auth.Kind
+
+	JWTCacheConfig *jwtvalidator.CacheConfig
+
+	// reverseProxy mode
+	StaticAuthConfig   auth.FunctionAuthConfig
+	IssuerConfigPath   string
+	IssuerPollInterval time.Duration
+
+	// authOnly mode
+	KubeconfigPath        string
+	Namespace             string
+	IssuerConfigMapPrefix string
+}
+
+// NewAuthenticator creates the topology-appropriate Authenticator for the configured mode.
+func NewAuthenticator(parentLogger logger.Logger, config *AuthenticatorConfig) (Authenticator, error) {
+	switch config.Mode {
 	case auth.ProxyModeReverseProxy:
-		jwtValidator := jwtvalidator.NewValidator(parentLogger, jwtCacheConfig)
-		return NewReverseProxyAuthenticator(parentLogger, authURL, signinURL, authKind, staticAuthConfig, issuerConfigReloader, jwtValidator)
+		// issuerConfig reloader is only relevant for reverseProxy mode, where the issuer.json file is mounted into the sidecar container; authOnly reads the issuer ConfigMap per request
+		issuerConfigReloader, err := newIssuerReloader(parentLogger, config.StaticAuthConfig, config.IssuerConfigPath, config.IssuerPollInterval)
+		if err != nil {
+			return nil, errors.Wrap(err, "Failed to create issuer config reloader")
+		}
+
+		// only an external-mode function validates tokens
+		var jwtValidator *jwtvalidator.Validator
+		if config.StaticAuthConfig.Mode == auth.AuthenticationModeExternal {
+			jwtValidator = jwtvalidator.NewValidator(parentLogger, config.JWTCacheConfig)
+		}
+		return NewReverseProxyAuthenticator(parentLogger,
+			config.AuthURL,
+			config.SigninURL,
+			config.AuthKind,
+			config.StaticAuthConfig,
+			issuerConfigReloader,
+			jwtValidator)
 	case auth.ProxyModeAuthOnly:
-		clientConfig, err := common.GetClientConfig(kubeconfigPath)
+		clientConfig, err := common.GetClientConfig(config.KubeconfigPath)
 		if err != nil {
 			return nil, errors.Wrap(err, "Failed to get client configuration")
 		}
@@ -60,8 +86,34 @@ func NewAuthenticator(
 		if err != nil {
 			return nil, errors.Wrap(err, "Failed to create kube client set")
 		}
-		return NewAuthOnlyAuthenticator(parentLogger, authURL, signinURL, authKind, nuclioClientSet, kubeClientSet, namespace)
+
+		jwtValidator := jwtvalidator.NewValidator(parentLogger, config.JWTCacheConfig)
+		return NewAuthOnlyAuthenticator(parentLogger,
+			config.AuthURL,
+			config.SigninURL,
+			config.AuthKind,
+			nuclioClientSet,
+			kubeClientSet,
+			config.Namespace,
+			config.IssuerConfigMapPrefix,
+			jwtValidator)
 	default:
-		return nil, errors.Errorf("Unknown auth-proxy mode: %s", mode)
+		return nil, errors.Errorf("Unknown auth-proxy mode: %s", config.Mode)
 	}
+}
+
+func newIssuerReloader(parentLogger logger.Logger, staticAuthConfig auth.FunctionAuthConfig, issuerConfigPath string, issuerPollInterval time.Duration) (*configReloader.Reloader, error) {
+	// only an external-mode function has an issuer file
+	var issuerConfigReloader *configReloader.Reloader
+	if staticAuthConfig.Mode == auth.AuthenticationModeExternal {
+		var err error
+		issuerConfigReloader, err = configReloader.NewReloader(context.Background(),
+			parentLogger,
+			issuerConfigPath,
+			issuerPollInterval)
+		if err != nil {
+			return nil, errors.Wrap(err, "Failed to create issuer config reloader")
+		}
+	}
+	return issuerConfigReloader, nil
 }

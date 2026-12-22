@@ -21,7 +21,6 @@ import (
 
 	"github.com/nuclio/nuclio/pkg/auth"
 	"github.com/nuclio/nuclio/pkg/auth/authproxy"
-	"github.com/nuclio/nuclio/pkg/auth/configReloader"
 	"github.com/nuclio/nuclio/pkg/auth/jwtvalidator"
 	"github.com/nuclio/nuclio/pkg/common"
 	"github.com/nuclio/nuclio/pkg/functionconfig"
@@ -96,27 +95,12 @@ func newAuthenticator(rootLogger logger.Logger,
 		return nil, errors.Wrap(err, "Failed to resolve function auth config")
 	}
 
-	// only an external-mode function has an issuer file
-	var issuerConfigReloader *configReloader.Reloader
-	if auth.AuthenticationMode(config.AuthMode) == auth.AuthenticationModeExternal {
-		issuerConfigReloader, err = configReloader.NewReloader(context.Background(),
-			rootLogger,
-			config.IssuerConfigPath,
-			platformConfiguration.Authentication.GetIssuerPollInterval())
-
-		if err != nil {
-			return nil, errors.Wrap(err, "Failed to create issuer config reloader")
-		}
-	}
-
-	return authproxy.NewAuthenticator(rootLogger,
-		config.Mode,
-		config.AuthURL,
-		config.SigninURL,
-		config.AuthKind,
-		staticAuthConfig,
-		issuerConfigReloader,
-		&jwtvalidator.CacheConfig{
+	return authproxy.NewAuthenticator(rootLogger, &authproxy.AuthenticatorConfig{
+		Mode:      config.Mode,
+		AuthURL:   config.AuthURL,
+		SigninURL: config.SigninURL,
+		AuthKind:  config.AuthKind,
+		JWTCacheConfig: &jwtvalidator.CacheConfig{
 			KeyTTL:               platformConfiguration.Authentication.GetJwksCacheTTL(),
 			RejectedKidTTL:       platformConfiguration.Authentication.GetRejectedKidCacheTTL(),
 			RejectedKidCacheSize: platformConfiguration.Authentication.GetRejectedKidCacheSize(),
@@ -124,8 +108,13 @@ func newAuthenticator(rootLogger logger.Logger,
 			FailureBackoff:       platformConfiguration.Authentication.GetJwksFailureBackoff(),
 			MaxPendingRequests:   platformConfiguration.Authentication.GetJwksMaxPendingRequests(),
 		},
-		config.KubeconfigPath,
-		config.Namespace)
+		StaticAuthConfig:      staticAuthConfig,
+		IssuerConfigPath:      config.IssuerConfigPath,
+		IssuerPollInterval:    platformConfiguration.Authentication.GetIssuerPollInterval(),
+		KubeconfigPath:        config.KubeconfigPath,
+		Namespace:             config.Namespace,
+		IssuerConfigMapPrefix: platformConfiguration.Authentication.GetIssuerConfigMapPrefix(),
+	})
 }
 
 // resolveStaticFunctionAuthConfig builds the fixed auth config for the reverseProxy topology. In basicAuth
