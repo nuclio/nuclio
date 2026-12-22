@@ -19,20 +19,31 @@ limitations under the License.
 package authproxy
 
 import (
+	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"encoding/json"
+	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/nuclio/nuclio/pkg/auth"
 	"github.com/nuclio/nuclio/pkg/auth/configReloader"
+	"github.com/nuclio/nuclio/pkg/auth/jwtvalidator"
 	"github.com/nuclio/nuclio/pkg/common"
 	"github.com/nuclio/nuclio/pkg/common/headers"
+	"github.com/nuclio/nuclio/pkg/common/testutils"
 	"github.com/nuclio/nuclio/pkg/functionconfig"
 	nuclioio "github.com/nuclio/nuclio/pkg/platform/kube/apis/nuclio.io/v1beta1"
 	kubeclient "github.com/nuclio/nuclio/pkg/platform/kube/clients/kube"
 	nuclioiofake "github.com/nuclio/nuclio/pkg/platform/kube/clients/nuclio/clientset/versioned/fake"
 
+	gojose "github.com/go-jose/go-jose/v4"
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/nuclio/logger"
 	nucliozap "github.com/nuclio/zap"
 	"github.com/stretchr/testify/suite"
@@ -50,6 +61,8 @@ const (
 	projectName               = "my-project"
 	issuerName                = "my-issuer"
 	configMapName             = testIssuerConfigMapPrefix + "-" + projectName
+	issuerURL                 = "https://idp.example.com"
+	testKid                   = "test-kid"
 )
 
 type AuthOnlyTestSuite struct {
@@ -348,6 +361,179 @@ func (suite *AuthOnlyTestSuite) TestGetIssuer() {
 			suite.Require().Equal(configReloader.DefaultIdentityClaim, issuer.IdentityClaim)
 		})
 	}
+}
+
+// TestExternalModeResolvedFromIssuerConfigMap verifies that an external-mode function is authenticated against the
+// issuer in its project's ConfigMap: a valid token is admitted with the issuer and identity headers, and every other
+// outcome is rejected before the function is scaled up.
+func (suite *AuthOnlyTestSuite) TestExternalModeResolvedFromIssuerConfigMap() {
+	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	suite.Require().NoError(err)
+
+	suite.mockIdentityProvider(issuerURL, testKid, &privateKey.PublicKey)
+
+	// one validator for every function, as the sidecar has
+	validator := jwtvalidator.NewValidator(suite.logger, &jwtvalidator.CacheConfig{
+		KeyTTL:               10 * time.Minute,
+		RejectedKidTTL:       30 * time.Second,
+		RejectedKidCacheSize: 100,
+		MaxPendingRequests:   10,
+	})
+
+	newFunction := func(name string, labels map[string]string) *nuclioio.NuclioFunction {
+		function := newHTTPTriggerFunction(name, testNamespace, map[string]interface{}{
+			"authenticationMode": auth.AuthenticationModeExternal,
+			"authentication": map[string]interface{}{
+				"external": map[string]interface{}{"issuer": issuerName},
+			},
+		})
+		function.Labels = labels
+		return function
+	}
+	projectLabels := map[string]string{common.NuclioResourceLabelKeyProjectName: projectName}
+	issuersConfigMap := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: auth.IssuerConfigMapName(testIssuerConfigMapPrefix, projectName), Namespace: testNamespace},
+		Data: map[string]string{
+			issuerName: `{"issuer_name": "my-issuer", "issuer_url": "` + issuerURL + `", "audiences": ["api"]}`,
+		},
+	}
+
+	newAuthenticator := func(kubeObjects ...runtime.Object) Authenticator {
+		authenticator, err := NewAuthOnlyAuthenticator(suite.logger,
+			"http://auth-url.example.com",
+			"",
+			auth.KindIguazioV4,
+			nuclioiofake.NewSimpleClientset(
+				newFunction("function-1", projectLabels),
+				newFunction("function-2", projectLabels),
+				newFunction("no-project-function", nil)),
+			kubeclient.NewClientWithRetryFromClient(k8sfake.NewClientset(kubeObjects...)),
+			testNamespace,
+			testIssuerConfigMapPrefix,
+			validator)
+		suite.Require().NoError(err)
+		return authenticator
+	}
+
+	signToken := func(claimOverrides jwt.MapClaims) string {
+		claims := jwt.MapClaims{
+			"iss": issuerURL,
+			"sub": "alice",
+			"aud": "api",
+			"exp": time.Now().Add(time.Hour).Unix(),
+		}
+		maps.Copy(claims, claimOverrides)
+		token := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
+		token.Header["kid"] = testKid
+		signed, err := token.SignedString(privateKey)
+		suite.Require().NoError(err)
+		return signed
+	}
+
+	for _, testCase := range []struct {
+		name           string
+		functionName   string
+		token          string
+		kubeObjects    []runtime.Object
+		expectedStatus int
+	}{
+		{
+			name:         "valid token is admitted",
+			functionName: "function-1",
+			token:        signToken(nil),
+			kubeObjects:  []runtime.Object{issuersConfigMap},
+		},
+		{
+			name:         "another function of the project is admitted by the same validator",
+			functionName: "function-2",
+			token:        signToken(nil),
+			kubeObjects:  []runtime.Object{issuersConfigMap},
+		},
+		{
+			name:           "expired token",
+			functionName:   "function-1",
+			token:          signToken(jwt.MapClaims{"exp": time.Now().Add(-time.Hour).Unix()}),
+			kubeObjects:    []runtime.Object{issuersConfigMap},
+			expectedStatus: http.StatusUnauthorized,
+		},
+		{
+			name:           "wrong audience",
+			functionName:   "function-1",
+			token:          signToken(jwt.MapClaims{"aud": "other-api"}),
+			kubeObjects:    []runtime.Object{issuersConfigMap},
+			expectedStatus: http.StatusUnauthorized,
+		},
+		{
+			name:           "wrong issuer",
+			functionName:   "function-1",
+			token:          signToken(jwt.MapClaims{"iss": "https://other-idp.example.com"}),
+			kubeObjects:    []runtime.Object{issuersConfigMap},
+			expectedStatus: http.StatusUnauthorized,
+		},
+		{
+			name:           "no token",
+			functionName:   "function-1",
+			kubeObjects:    []runtime.Object{issuersConfigMap},
+			expectedStatus: http.StatusUnauthorized,
+		},
+		{
+			name:           "issuers ConfigMap missing",
+			functionName:   "function-1",
+			token:          signToken(nil),
+			expectedStatus: http.StatusForbidden,
+		},
+		{
+			name:           "function without a project",
+			functionName:   "no-project-function",
+			token:          signToken(nil),
+			kubeObjects:    []runtime.Object{issuersConfigMap},
+			expectedStatus: http.StatusForbidden,
+		},
+	} {
+		suite.Run(testCase.name, func() {
+			authenticator := newAuthenticator(testCase.kubeObjects...)
+
+			request := suite.authenticatedRequest(testCase.token)
+			request.Header.Set(headers.TargetFunctionName, testCase.functionName)
+			recorder := httptest.NewRecorder()
+			allowed := authenticator.Authenticate(recorder, request)
+
+			if testCase.expectedStatus == 0 {
+				suite.Require().True(allowed)
+				suite.Require().Equal(issuerName, request.Header.Get(headers.NuclioAuthIssuer))
+				suite.Require().Equal("alice", request.Header.Get(headers.NuclioAuthIdentity))
+				return
+			}
+			suite.Require().False(allowed)
+			suite.Require().Equal(testCase.expectedStatus, recorder.Code)
+		})
+	}
+}
+
+// mockIdentityProvider answers the key download of the validator (discovery document and key set) for issuerURL
+// with publicKey under kid. The downloader's HTTP client uses http.DefaultTransport, which is restored on cleanup.
+func (suite *AuthOnlyTestSuite) mockIdentityProvider(issuerURL string, kid string, publicKey *rsa.PublicKey) {
+	keySetBody, err := json.Marshal(map[string]interface{}{
+		"keys": []gojose.JSONWebKey{{Key: publicKey, KeyID: kid, Algorithm: "RS256", Use: "sig"}},
+	})
+	suite.Require().NoError(err)
+	discoveryBody, err := json.Marshal(map[string]string{"issuer": issuerURL, "jwks_uri": issuerURL + "/jwks"})
+	suite.Require().NoError(err)
+
+	originalTransport := http.DefaultTransport
+	suite.T().Cleanup(func() { http.DefaultTransport = originalTransport })
+	http.DefaultTransport = testutils.CreateDummyHTTPClient(func(request *http.Request) *http.Response {
+		body := []byte(nil)
+		switch request.URL.String() {
+		case issuerURL + "/.well-known/openid-configuration":
+			body = discoveryBody
+		case issuerURL + "/jwks":
+			body = keySetBody
+		default:
+			return &http.Response{StatusCode: http.StatusNotFound, Body: io.NopCloser(bytes.NewReader(nil)), Header: http.Header{}}
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(body)), Header: http.Header{}}
+	}).Transport
 }
 
 func TestAuthOnlyTestSuite(t *testing.T) {

@@ -106,7 +106,23 @@ func (a *authOnlyAuthenticator) authenticateTarget(responseWriter http.ResponseW
 		http.Error(responseWriter, "Forbidden", http.StatusForbidden)
 		return false
 	}
-	return a.decide(responseWriter, request, authConfig, nil)
+
+	// only external mode needs the project's trusted issuer; it is read on every request
+	var issuer *configReloader.Config
+	if authConfig.Mode == auth.AuthenticationModeExternal {
+		issuer, err = a.getIssuer(request.Context(), authConfig)
+		if err != nil {
+
+			// can't determine the issuer -> fail closed
+			a.logger.WarnWithCtx(request.Context(),
+				"Failed to resolve function issuer, failing closed",
+				"functionName", functionName,
+				"err", errors.GetErrorStackString(err, -1))
+			http.Error(responseWriter, "Forbidden", http.StatusForbidden)
+			return false
+		}
+	}
+	return a.decide(responseWriter, request, authConfig, issuer)
 }
 
 // getAuthSpec reads the target function's CRD and extracts its auth config. For basicAuth it restores scrubbed
