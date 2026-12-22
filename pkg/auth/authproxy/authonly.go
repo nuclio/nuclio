@@ -21,6 +21,7 @@ import (
 	"net/http"
 
 	"github.com/nuclio/nuclio/pkg/auth"
+	"github.com/nuclio/nuclio/pkg/auth/configReloader"
 	"github.com/nuclio/nuclio/pkg/auth/jwtvalidator"
 	"github.com/nuclio/nuclio/pkg/common"
 	"github.com/nuclio/nuclio/pkg/common/headers"
@@ -30,6 +31,7 @@ import (
 
 	"github.com/nuclio/errors"
 	"github.com/nuclio/logger"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -39,6 +41,7 @@ import (
 type authOnlyAuthenticator struct {
 	*abstractAuthenticator
 	nuclioClientSet nuclioioclient.Interface
+	kubeClientSet   kubeclient.Client
 	scrubber        *functionconfig.Scrubber
 	namespace       string
 
@@ -66,6 +69,7 @@ func NewAuthOnlyAuthenticator(parentLogger logger.Logger,
 	return &authOnlyAuthenticator{
 		abstractAuthenticator: abstract,
 		nuclioClientSet:       nuclioClientSet,
+		kubeClientSet:         kubeClientSet,
 
 		// sensitive-field regexes are only needed for scrubbing; restoring just replaces $ref:
 		// placeholders from the function's Secret, so nil is fine here
@@ -148,6 +152,36 @@ func (a *authOnlyAuthenticator) getAuthSpec(ctx context.Context, functionName st
 		}
 	}
 	return authConfig, nil
+}
+
+// getIssuer reads the external-mode function's trusted issuer entry. The issuers of a project live in one
+// ConfigMap, named after the platform-configured prefix and the project name, with a key per issuer named after it.
+func (a *authOnlyAuthenticator) getIssuer(ctx context.Context, functionAuthConfig auth.FunctionAuthConfig) (*configReloader.Config, error) {
+	configMapName := auth.IssuerConfigMapName(a.issuerConfigMapPrefix, functionAuthConfig.ProjectName)
+	configMap, err := a.kubeClientSet.GetConfigMap(ctx, a.namespace, configMapName)
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, errors.Wrapf(err, "Issuers ConfigMap of the project is missing (project=%s, configMap=%s)",
+				functionAuthConfig.ProjectName,
+				configMapName)
+		}
+		return nil, errors.Wrapf(err, "Failed to get issuers ConfigMap %s", configMapName)
+	}
+
+	issuerContent, found := configMap.Data[functionAuthConfig.ExternalIssuer]
+	if !found {
+		return nil, errors.Errorf("Issuer is not defined in the project (project=%s, issuer=%s)",
+			functionAuthConfig.ProjectName,
+			functionAuthConfig.ExternalIssuer)
+	}
+
+	issuer, err := configReloader.ParseConfig([]byte(issuerContent))
+	if err != nil {
+		return nil, errors.Wrapf(err, "Failed to read issuer entry (project=%s, issuer=%s)",
+			functionAuthConfig.ProjectName,
+			functionAuthConfig.ExternalIssuer)
+	}
+	return issuer, nil
 }
 
 // functionAuthConfigFromSpec resolves the authentication config from the function's HTTP trigger.
