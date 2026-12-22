@@ -63,7 +63,7 @@ import (
 )
 
 const (
-	uhttpcImage         = "quay.io/nuclio/uhttpc:0.0.4-%s"
+	uhttpcImage         = "quay.io/nuclio/uhttpc:0.0.5-%s"
 	GitEntryType        = "git"
 	ArchiveEntryType    = "archive"
 	S3EntryType         = "s3"
