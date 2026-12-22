@@ -41,9 +41,10 @@ import (
 )
 
 const (
-	testNamespace = "nuclio-test"
-	testSigninURL = "https://signin.example.com/oauth2/start"
-	validToken    = "valid-token"
+	testNamespace             = "nuclio-test"
+	testSigninURL             = "https://signin.example.com/oauth2/start"
+	validToken                = "valid-token"
+	testIssuerConfigMapPrefix = "test-issuers"
 )
 
 // TargetAuthenticatorTestSuite exercises the DLX-side client against a real authOnly auth-proxy, so
@@ -315,7 +316,8 @@ func (suite *TargetAuthenticatorTestSuite) newAuthOnlyAuthenticator(authURLCallC
 		auth.KindIguazioV4,
 		nuclioiofake.NewSimpleClientset(objects...),
 		kubeclient.NewClientWithRetryFromClient(k8sfake.NewClientset()),
-		testNamespace)
+		testNamespace,
+		testIssuerConfigMapPrefix)
 	suite.Require().NoError(err)
 
 	// the same catch-all shape as the production newAuthOnlyHandler: the DLX replays the caller's
