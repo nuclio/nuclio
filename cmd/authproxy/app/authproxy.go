@@ -95,21 +95,19 @@ func newAuthenticator(rootLogger logger.Logger,
 		return nil, errors.Wrap(err, "Failed to resolve function auth config")
 	}
 
-	jwtValidator := jwtvalidator.NewValidator(rootLogger, &jwtvalidator.CacheConfig{
-		KeyTTL:               platformConfiguration.Authentication.GetJwksCacheTTL(),
-		RejectedKidTTL:       platformConfiguration.Authentication.GetRejectedKidCacheTTL(),
-		RejectedKidCacheSize: platformConfiguration.Authentication.GetRejectedKidCacheSize(),
-		DownloadGap:          platformConfiguration.Authentication.GetJwksDownloadGap(),
-		FailureBackoff:       platformConfiguration.Authentication.GetJwksFailureBackoff(),
-		MaxPendingRequests:   platformConfiguration.Authentication.GetJwksMaxPendingRequests(),
-	})
-
 	return authproxy.NewAuthenticator(rootLogger, &authproxy.AuthenticatorConfig{
-		Mode:                  config.Mode,
-		AuthURL:               config.AuthURL,
-		SigninURL:             config.SigninURL,
-		AuthKind:              config.AuthKind,
-		JWTValidator:          jwtValidator,
+		Mode:      config.Mode,
+		AuthURL:   config.AuthURL,
+		SigninURL: config.SigninURL,
+		AuthKind:  config.AuthKind,
+		JWTCacheConfig: &jwtvalidator.CacheConfig{
+			KeyTTL:               platformConfiguration.Authentication.GetJwksCacheTTL(),
+			RejectedKidTTL:       platformConfiguration.Authentication.GetRejectedKidCacheTTL(),
+			RejectedKidCacheSize: platformConfiguration.Authentication.GetRejectedKidCacheSize(),
+			DownloadGap:          platformConfiguration.Authentication.GetJwksDownloadGap(),
+			FailureBackoff:       platformConfiguration.Authentication.GetJwksFailureBackoff(),
+			MaxPendingRequests:   platformConfiguration.Authentication.GetJwksMaxPendingRequests(),
+		},
 		StaticAuthConfig:      staticAuthConfig,
 		IssuerConfigPath:      config.IssuerConfigPath,
 		IssuerPollInterval:    platformConfiguration.Authentication.GetIssuerPollInterval(),
