@@ -40,6 +40,9 @@ type authOnlyAuthenticator struct {
 	nuclioClientSet nuclioioclient.Interface
 	scrubber        *functionconfig.Scrubber
 	namespace       string
+
+	// issuerConfigMapPrefix is the platform-configured prefix of the per-project trusted issuers ConfigMap name
+	issuerConfigMapPrefix string
 }
 
 // NewAuthOnlyAuthenticator creates an authenticator that resolves auth config per request from the function
@@ -51,7 +54,8 @@ func NewAuthOnlyAuthenticator(parentLogger logger.Logger,
 	authKind auth.Kind,
 	nuclioClientSet nuclioioclient.Interface,
 	kubeClientSet kubeclient.Client,
-	namespace string) (Authenticator, error) {
+	namespace string,
+	issuerConfigMapPrefix string) (Authenticator, error) {
 	parentLogger.InfoWith("Creating auth-only authenticator", "authURL", authURL, "signinURL", signinURL, "namespace", namespace)
 	abstract, err := newAbstractAuthenticator(parentLogger, authURL, signinURL, authKind, nil)
 	if err != nil {
@@ -63,8 +67,9 @@ func NewAuthOnlyAuthenticator(parentLogger logger.Logger,
 
 		// sensitive-field regexes are only needed for scrubbing; restoring just replaces $ref:
 		// placeholders from the function's Secret, so nil is fine here
-		scrubber:  functionconfig.NewScrubber(parentLogger, nil, kubeClientSet),
-		namespace: namespace,
+		scrubber:              functionconfig.NewScrubber(parentLogger, nil, kubeClientSet),
+		namespace:             namespace,
+		issuerConfigMapPrefix: issuerConfigMapPrefix,
 	}, nil
 }
 
