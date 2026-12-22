@@ -105,8 +105,8 @@ func (a *authOnlyAuthenticator) authenticateTarget(responseWriter http.ResponseW
 	return a.decide(responseWriter, request, authConfig, nil)
 }
 
-// getAuthSpec reads the target function's CRD, extracts its auth config, and (only for basicAuth)
-// restores scrubbed credentials from the function's dedicated Secret.
+// getAuthSpec reads the target function's CRD and extracts its auth config. For basicAuth it restores scrubbed
+// credentials from the function's dedicated Secret, and for external mode it adds the function's project name.
 func (a *authOnlyAuthenticator) getAuthSpec(ctx context.Context, functionName string) (auth.FunctionAuthConfig, error) {
 	function, err := a.nuclioClientSet.
 		NuclioV1beta1().
@@ -121,25 +121,33 @@ func (a *authOnlyAuthenticator) getAuthSpec(ctx context.Context, functionName st
 		return auth.FunctionAuthConfig{}, errors.Wrapf(err, "Failed to read auth config for function %s", functionName)
 	}
 
-	// the scrubber is only needed for basicAuth: it replaces $ref: placeholders with the real
-	// credentials stored in the function's dedicated Secret; other modes have no sensitive fields
-	if authConfig.Mode != auth.AuthenticationModeBasicAuth {
-		return authConfig, nil
+	switch authConfig.Mode {
+	case auth.AuthenticationModeBasicAuth:
+		// the scrubber is only needed for basicAuth: it replaces $ref: placeholders with the real
+		// credentials stored in the function's dedicated Secret; other modes have no sensitive fields
+		functionConfig := &functionconfig.Config{
+			Meta: functionconfig.Meta{
+				Name:      function.Name,
+				Namespace: function.Namespace,
+			},
+			Spec: function.Spec,
+		}
+		restoredConfig, err := a.scrubber.RestoreFunctionConfig(ctx, functionConfig, common.KubePlatformName)
+		if err != nil {
+			return auth.FunctionAuthConfig{}, errors.Wrapf(err, "Failed to restore function %s secrets", functionName)
+		}
+		authConfig, err = functionAuthConfigFromSpec(&restoredConfig.Spec)
+		if err != nil {
+			return auth.FunctionAuthConfig{}, errors.Wrapf(err, "Failed to read auth config for function %s", functionName)
+		}
+	case auth.AuthenticationModeExternal:
+		authConfig.ProjectName = function.Labels[common.NuclioResourceLabelKeyProjectName]
+		// projectName is required for external-mode functions, since the trusted issuers ConfigMap is per-project
+		if authConfig.ProjectName == "" {
+			return auth.FunctionAuthConfig{}, errors.Errorf("Failed to resolve project name for function %s", functionName)
+		}
 	}
-
-	functionConfig := &functionconfig.Config{
-		Meta: functionconfig.Meta{
-			Name:      function.Name,
-			Namespace: function.Namespace,
-		},
-		Spec: function.Spec,
-	}
-	restoredConfig, err := a.scrubber.RestoreFunctionConfig(ctx, functionConfig, common.KubePlatformName)
-	if err != nil {
-		return auth.FunctionAuthConfig{}, errors.Wrapf(err, "Failed to restore function %s secrets", functionName)
-	}
-
-	return functionAuthConfigFromSpec(&restoredConfig.Spec)
+	return authConfig, nil
 }
 
 // functionAuthConfigFromSpec resolves the authentication config from the function's HTTP trigger.

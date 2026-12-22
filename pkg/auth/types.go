@@ -106,6 +106,10 @@ type FunctionAuthConfig struct {
 
 	// ExternalIssuer is the name of the project's trusted issuer selected by an external-mode function.
 	ExternalIssuer string
+
+	// ProjectName is the function's project, which owns its trusted issuers ConfigMap. It is set only in authOnly
+	// mode, for external-mode functions, since reverseProxy mode reads the mounted issuer file instead.
+	ProjectName string
 }
 
 // Validate checks mode-specific required fields.
