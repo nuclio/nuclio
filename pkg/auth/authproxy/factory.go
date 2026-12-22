@@ -38,11 +38,13 @@ type AuthenticatorConfig struct {
 	SigninURL string
 	AuthKind  auth.Kind
 
+	// JWTValidator validates external-mode tokens and keeps the downloaded keys, so it is shared by all requests
+	JWTValidator *jwtvalidator.Validator
+
 	// reverseProxy mode
 	StaticAuthConfig   auth.FunctionAuthConfig
 	IssuerConfigPath   string
 	IssuerPollInterval time.Duration
-	JWTCacheConfig     *jwtvalidator.CacheConfig
 
 	// authOnly mode
 	KubeconfigPath        string
@@ -59,14 +61,13 @@ func NewAuthenticator(parentLogger logger.Logger, config *AuthenticatorConfig) (
 		if err != nil {
 			return nil, errors.Wrap(err, "Failed to create issuer config reloader")
 		}
-		jwtValidator := jwtvalidator.NewValidator(parentLogger, config.JWTCacheConfig)
 		return NewReverseProxyAuthenticator(parentLogger,
 			config.AuthURL,
 			config.SigninURL,
 			config.AuthKind,
 			config.StaticAuthConfig,
 			issuerConfigReloader,
-			jwtValidator)
+			config.JWTValidator)
 	case auth.ProxyModeAuthOnly:
 		clientConfig, err := common.GetClientConfig(config.KubeconfigPath)
 		if err != nil {
@@ -87,7 +88,8 @@ func NewAuthenticator(parentLogger logger.Logger, config *AuthenticatorConfig) (
 			nuclioClientSet,
 			kubeClientSet,
 			config.Namespace,
-			config.IssuerConfigMapPrefix)
+			config.IssuerConfigMapPrefix,
+			config.JWTValidator)
 	default:
 		return nil, errors.Errorf("Unknown auth-proxy mode: %s", config.Mode)
 	}

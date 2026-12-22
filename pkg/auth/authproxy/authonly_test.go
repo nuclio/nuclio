@@ -89,7 +89,7 @@ func (suite *AuthOnlyTestSuite) TestBrowserModeResolvedFromCRD() {
 
 	kubeClientSet := kubeclient.NewClientWithRetryFromClient(k8sfake.NewClientset())
 	nuclioClientSet := nuclioiofake.NewSimpleClientset(browserFunction)
-	authenticator, err := NewAuthOnlyAuthenticator(suite.logger, stub.server.URL, testSigninURL, auth.KindIguazioV4, nuclioClientSet, kubeClientSet, testNamespace, testIssuerConfigMapPrefix)
+	authenticator, err := NewAuthOnlyAuthenticator(suite.logger, stub.server.URL, testSigninURL, auth.KindIguazioV4, nuclioClientSet, kubeClientSet, testNamespace, testIssuerConfigMapPrefix, nil)
 	suite.Require().NoError(err)
 
 	suite.Run("invalid credential redirects to sign-in with rd", func() {
@@ -182,7 +182,7 @@ func (suite *AuthOnlyTestSuite) TestModeResolvedFromCRD() {
 
 			kubeClientSet := kubeclient.NewClientWithRetryFromClient(k8sfake.NewClientset())
 			nuclioClientSet := nuclioiofake.NewSimpleClientset(testCase.function)
-			authenticator, err := NewAuthOnlyAuthenticator(suite.logger, stub.server.URL, signinURL, auth.KindIguazioV4, nuclioClientSet, kubeClientSet, testNamespace, testIssuerConfigMapPrefix)
+			authenticator, err := NewAuthOnlyAuthenticator(suite.logger, stub.server.URL, signinURL, auth.KindIguazioV4, nuclioClientSet, kubeClientSet, testNamespace, testIssuerConfigMapPrefix, nil)
 			suite.Require().NoError(err)
 
 			request := suite.authenticatedRequest(testCase.token)
@@ -207,7 +207,7 @@ func (suite *AuthOnlyTestSuite) TestGetAuthSpecFunctionNotFound() {
 	// no functions registered in the fake client
 	kubeClientSet := kubeclient.NewClientWithRetryFromClient(k8sfake.NewClientset())
 	nuclioClientSet := nuclioiofake.NewSimpleClientset()
-	authenticator, err := NewAuthOnlyAuthenticator(suite.logger, stub.server.URL, "", auth.KindIguazioV4, nuclioClientSet, kubeClientSet, testNamespace, testIssuerConfigMapPrefix)
+	authenticator, err := NewAuthOnlyAuthenticator(suite.logger, stub.server.URL, "", auth.KindIguazioV4, nuclioClientSet, kubeClientSet, testNamespace, testIssuerConfigMapPrefix, nil)
 	suite.Require().NoError(err)
 
 	request := suite.authenticatedRequest(validToken)

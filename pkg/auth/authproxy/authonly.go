@@ -21,6 +21,7 @@ import (
 	"net/http"
 
 	"github.com/nuclio/nuclio/pkg/auth"
+	"github.com/nuclio/nuclio/pkg/auth/jwtvalidator"
 	"github.com/nuclio/nuclio/pkg/common"
 	"github.com/nuclio/nuclio/pkg/common/headers"
 	"github.com/nuclio/nuclio/pkg/functionconfig"
@@ -55,9 +56,10 @@ func NewAuthOnlyAuthenticator(parentLogger logger.Logger,
 	nuclioClientSet nuclioioclient.Interface,
 	kubeClientSet kubeclient.Client,
 	namespace string,
-	issuerConfigMapPrefix string) (Authenticator, error) {
+	issuerConfigMapPrefix string,
+	jwtValidator *jwtvalidator.Validator) (Authenticator, error) {
 	parentLogger.InfoWith("Creating auth-only authenticator", "authURL", authURL, "signinURL", signinURL, "namespace", namespace)
-	abstract, err := newAbstractAuthenticator(parentLogger, authURL, signinURL, authKind, nil)
+	abstract, err := newAbstractAuthenticator(parentLogger, authURL, signinURL, authKind, jwtValidator)
 	if err != nil {
 		return nil, errors.Wrap(err, "Failed to create abstract authenticator")
 	}

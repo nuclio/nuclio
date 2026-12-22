@@ -317,7 +317,8 @@ func (suite *TargetAuthenticatorTestSuite) newAuthOnlyAuthenticator(authURLCallC
 		nuclioiofake.NewSimpleClientset(objects...),
 		kubeclient.NewClientWithRetryFromClient(k8sfake.NewClientset()),
 		testNamespace,
-		testIssuerConfigMapPrefix)
+		testIssuerConfigMapPrefix,
+		nil)
 	suite.Require().NoError(err)
 
 	// the same catch-all shape as the production newAuthOnlyHandler: the DLX replays the caller's
