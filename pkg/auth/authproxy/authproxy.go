@@ -22,13 +22,16 @@ package authproxy
 import (
 	"context"
 	"crypto/subtle"
+	stderrors "errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/nuclio/nuclio/pkg/auth"
 	"github.com/nuclio/nuclio/pkg/auth/factory"
+	"github.com/nuclio/nuclio/pkg/common"
 	"github.com/nuclio/nuclio/pkg/common/headers"
 
 	"github.com/nuclio/errors"
@@ -55,15 +58,19 @@ func newAuthInstance(parentLogger logger.Logger, authURL string, authKind auth.K
 // abstractAuthenticator holds the shared authentication logic embedded by every topology. Given a resolved
 // auth.FunctionAuthConfig it verifies basicAuth locally, calls the auth-url for api/browser, and always fails closed on error.
 type abstractAuthenticator struct {
-	logger    logger.Logger
-	auth      auth.Auth
-	signinURL *url.URL
+	logger         logger.Logger
+	auth           auth.Auth
+	signinURL      *url.URL
+	authURLRetries int
 }
 
 // newAbstractAuthenticator builds the shared decision logic. authURL is guaranteed non-empty by the
 // caller for any mode that delegates to the auth-url (api/browser); basicAuth/none modes never reach
 // callAuthURL so the auth instance is effectively unused for them.
-func newAbstractAuthenticator(parentLogger logger.Logger, authURL, signinURL string, authKind auth.Kind) (*abstractAuthenticator, error) {
+func newAbstractAuthenticator(parentLogger logger.Logger,
+	authURL, signinURL string,
+	authKind auth.Kind,
+	authURLRetries int) (*abstractAuthenticator, error) {
 	parsed, err := url.Parse(signinURL)
 	if err != nil {
 		return nil, errors.Wrapf(err, "Failed to parse sign-in URL")
@@ -73,9 +80,10 @@ func newAbstractAuthenticator(parentLogger logger.Logger, authURL, signinURL str
 		return nil, errors.Wrap(err, "Failed to create auth instance")
 	}
 	return &abstractAuthenticator{
-		logger:    parentLogger,
-		auth:      authInstance,
-		signinURL: parsed,
+		logger:         parentLogger,
+		auth:           authInstance,
+		signinURL:      parsed,
+		authURLRetries: authURLRetries,
 	}, nil
 }
 
@@ -127,12 +135,19 @@ func (a *abstractAuthenticator) callAuthURL(responseWriter http.ResponseWriter, 
 	ctx, cancel := context.WithTimeout(request.Context(), AuthTimeout)
 	defer cancel()
 
-	session, err := a.auth.Authenticate(request.WithContext(ctx), &auth.Options{})
+	// Retrying here keeps the sleeps inside AuthTimeout and leaves the shared pkg/auth callers untouched.
+	session, err := a.authenticateWithRetry(ctx, request)
 	if err != nil {
 		a.logger.WarnWithCtx(ctx,
 			"Authentication failed, rejecting request",
 			"browser", browser,
 			"err", err.Error())
+
+		// An overloaded auth-url says nothing about the credential, so it is neither a 401 nor a sign-in redirect.
+		if auth.IsServiceUnavailableError(err) {
+			a.rejectUnavailable(responseWriter)
+			return false
+		}
 		a.reject(responseWriter, request, browser)
 		return false
 	}
@@ -149,6 +164,11 @@ func (a *abstractAuthenticator) reject(responseWriter http.ResponseWriter, reque
 		return
 	}
 	http.Error(responseWriter, http.StatusText(http.StatusUnauthorized), http.StatusUnauthorized)
+}
+
+// rejectUnavailable answers 503 so the caller can tell overload from bad credentials.
+func (a *abstractAuthenticator) rejectUnavailable(responseWriter http.ResponseWriter) {
+	http.Error(responseWriter, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
 }
 
 // applyIdentityHeaders forwards the authenticated identity to the upstream on the request headers.
@@ -186,4 +206,68 @@ func originalURL(request *http.Request) string {
 		host = forwardedHost
 	}
 	return fmt.Sprintf("https://%s%s", host, request.URL.RequestURI())
+}
+
+// authenticateWithRetry authenticates against the auth-url with a bounded timeout, retrying on 503 ServiceUnavailable errors.
+func (a *abstractAuthenticator) authenticateWithRetry(ctx context.Context, request *http.Request) (session auth.Session, err error) {
+	session, err = a.auth.Authenticate(request.WithContext(ctx), &auth.Options{})
+
+	// retry only on 503 ServiceUnavailable errors; other errors (including 401 Unauthorized) are not retried
+	var unavailableErr *auth.ServiceUnavailableError
+	if !stderrors.As(err, &unavailableErr) {
+		return session, err
+	}
+
+	retryAfter := retryAfterOrDefault(unavailableErr)
+	time.Sleep(retryAfter)
+
+	retries := 0
+	retryErr := common.RetryUntilSuccessful(AuthTimeout, retryAfter, func() bool {
+		// if the request was canceled or timed out, stop retrying and return the context error
+		if ctx.Err() != nil {
+			return true
+		}
+
+		retries++
+		a.logger.WarnWithCtx(ctx,
+			"Auth-url is unavailable, retrying",
+			"retry", retries,
+			"retries", a.authURLRetries,
+			"retryAfter", retryAfter.String())
+
+		session, err = a.auth.Authenticate(request.WithContext(ctx), &auth.Options{})
+		return !auth.IsServiceUnavailableError(err) || retries >= a.authURLRetries
+	})
+
+	if mappedErr := a.mapAuthError(ctx, err, retryErr, retries); mappedErr != nil {
+		return nil, mappedErr
+	}
+	return session, err
+}
+
+// mapAuthError maps the outcome of the retry loop to a final error for the caller.
+func (a *abstractAuthenticator) mapAuthError(ctx context.Context, err error, retryErr error, retries int) error {
+	switch {
+	case stderrors.Is(ctx.Err(), context.DeadlineExceeded):
+		return errors.Wrapf(&auth.ServiceUnavailableError{}, "Timed out retrying the auth-url after %d retries", retries)
+	case ctx.Err() != nil:
+		return errors.Wrap(ctx.Err(), "Request was canceled while retrying the auth-url")
+	case retryErr != nil:
+		return errors.Wrapf(err, "Failed to authenticate auth-url with retries: %s", retryErr.Error())
+	}
+
+	if auth.IsServiceUnavailableError(err) {
+		return errors.Wrapf(err, "Auth-url is still unavailable after %d retries", a.authURLRetries)
+	}
+	return nil
+}
+
+// retryAfterOrDefault returns the sleep before the next attempt: the error's Retry-After, or the default
+// when it is missing, capped at maxRetryAfter.
+func retryAfterOrDefault(unavailableErr *auth.ServiceUnavailableError) time.Duration {
+	retryAfter := unavailableErr.RetryAfter
+	if retryAfter <= 0 {
+		retryAfter = defaultRetryAfter
+	}
+	return min(retryAfter, maxRetryAfter)
 }
