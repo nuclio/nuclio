@@ -17,6 +17,7 @@ limitations under the License.
 package auth
 
 import (
+	stderrors "errors"
 	"net/http"
 	"time"
 
@@ -219,4 +220,22 @@ type Auth interface {
 	Authenticate(request *http.Request, options *Options) (Session, error)
 	Middleware(options *Options) func(http.Handler) http.Handler
 	Kind() Kind
+}
+
+// ServiceUnavailableError is returned when the identity service sheds load (503) instead of
+// answering whether the credential is valid, so the caller can retry rather than reject.
+type ServiceUnavailableError struct {
+
+	// RetryAfter is the delay from the Retry-After header; zero when it is missing or unparsable.
+	RetryAfter time.Duration
+}
+
+func (e *ServiceUnavailableError) Error() string {
+	return "Identity endpoint is unavailable: 503"
+}
+
+// IsServiceUnavailableError reports whether err is a ServiceUnavailableError.
+func IsServiceUnavailableError(err error) bool {
+	var unavailableErr *ServiceUnavailableError
+	return stderrors.As(err, &unavailableErr)
 }

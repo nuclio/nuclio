@@ -20,6 +20,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
+	"strings"
+	"time"
 
 	authpkg "github.com/nuclio/nuclio/pkg/auth"
 	"github.com/nuclio/nuclio/pkg/auth/iguazio"
@@ -81,6 +84,8 @@ func (a *Auth) ValidateResponse(response *http.Response) error {
 		return nuclio.NewErrUnauthorized("Invalid credentials")
 	case http.StatusAccepted, http.StatusOK:
 		return nil
+	case http.StatusServiceUnavailable:
+		return &authpkg.ServiceUnavailableError{RetryAfter: parseRetryAfter(response.Header.Get("Retry-After"))}
 	default:
 		return nuclio.NewErrInternalServerError(fmt.Sprintf("Unexpected response from identity endpoint: %d", response.StatusCode))
 	}
@@ -101,4 +106,13 @@ func (a *Auth) BuildSessionFromResponse(response *http.Response, authParams *igu
 	}
 
 	return NewSession(resp.Metadata.Username, resp.Metadata.ID, groupIDs, authParams.GetAuthorizationHeader()), nil
+}
+
+// parseRetryAfter reads a Retry-After header in delay-seconds form; zero when it is missing or unparsable.
+func parseRetryAfter(parseRetryHeaderValue string) time.Duration {
+	seconds, err := strconv.Atoi(strings.TrimSpace(parseRetryHeaderValue))
+	if err != nil || seconds <= 0 {
+		return 0
+	}
+	return time.Duration(seconds) * time.Second
 }
