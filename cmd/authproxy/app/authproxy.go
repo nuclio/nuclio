@@ -49,7 +49,7 @@ func Run(config *Config) error {
 		return errors.Wrap(err, "Failed to create logger")
 	}
 
-	authenticator, err := newAuthenticator(rootLogger, config)
+	authenticator, err := newAuthenticator(rootLogger, config, platformConfiguration.Authentication.GetAuthURLRetries())
 	if err != nil {
 		return errors.Wrap(err, "Failed to create authenticator")
 	}
@@ -86,7 +86,7 @@ func newServers(rootLogger logger.Logger,
 }
 
 // newAuthenticator creates kube clients when needed and delegates to the pkg-level factory.
-func newAuthenticator(rootLogger logger.Logger, config *Config) (authproxy.Authenticator, error) {
+func newAuthenticator(rootLogger logger.Logger, config *Config, authURLRetries int) (authproxy.Authenticator, error) {
 	staticAuthConfig, err := resolveStaticFunctionAuthConfig(rootLogger, config)
 	if err != nil {
 		return nil, errors.Wrap(err, "Failed to resolve function auth config")
@@ -98,7 +98,8 @@ func newAuthenticator(rootLogger logger.Logger, config *Config) (authproxy.Authe
 		config.AuthKind,
 		staticAuthConfig,
 		config.KubeconfigPath,
-		config.Namespace)
+		config.Namespace,
+		authURLRetries)
 }
 
 // resolveStaticFunctionAuthConfig builds the fixed auth config for the reverseProxy topology. In basicAuth

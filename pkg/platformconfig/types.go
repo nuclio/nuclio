@@ -41,6 +41,9 @@ const (
 	DefaultFunctionReadinessTimeoutSeconds  = 120
 	DefaultFunctionInvocationTimeoutSeconds = 60
 	DefaultReadinessPollInterval            = 3 * time.Second
+
+	// DefaultAuthURLRetries is the auth-url 503 retry count used when Authentication.AuthURLRetries is unset.
+	DefaultAuthURLRetries = 3
 )
 
 var DefaultReadinessProbeConfiguration = &corev1.Probe{
@@ -597,6 +600,9 @@ type Authentication struct {
 	// DefaultMode is the platform-wide default function-level authentication mode
 	// stamped onto an HTTP trigger when it does not set one explicitly.
 	DefaultMode auth.AuthenticationMode `json:"defaultMode,omitempty"`
+
+	// AuthURLRetries is how many times the auth-proxy retries an auth-url call answered with 503.
+	AuthURLRetries *int `json:"authURLRetries,omitempty"`
 }
 
 // GetAllowedFunctionAuthenticationModes returns the allowed function-level authentication modes.
@@ -611,4 +617,12 @@ func (a *Authentication) GetAllowedFunctionAuthenticationModes() []string {
 		string(auth.AuthenticationModeBrowser),
 		string(auth.AuthenticationModeBasicAuth),
 	}
+}
+
+// GetAuthURLRetries returns the configured auth-url 503 retry count, or the default when unset or negative.
+func (a *Authentication) GetAuthURLRetries() int {
+	if a.AuthURLRetries == nil || *a.AuthURLRetries < 0 {
+		return DefaultAuthURLRetries
+	}
+	return *a.AuthURLRetries
 }

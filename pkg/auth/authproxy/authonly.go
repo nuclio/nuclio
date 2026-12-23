@@ -51,9 +51,10 @@ func NewAuthOnlyAuthenticator(parentLogger logger.Logger,
 	authKind auth.Kind,
 	nuclioClientSet nuclioioclient.Interface,
 	kubeClientSet kubeclient.Client,
-	namespace string) (Authenticator, error) {
+	namespace string,
+	authURLRetries int) (Authenticator, error) {
 	parentLogger.InfoWith("Creating auth-only authenticator", "authURL", authURL, "signinURL", signinURL, "namespace", namespace)
-	abstract, err := newAbstractAuthenticator(parentLogger, authURL, signinURL, authKind)
+	abstract, err := newAbstractAuthenticator(parentLogger, authURL, signinURL, authKind, authURLRetries)
 	if err != nil {
 		return nil, errors.Wrap(err, "Failed to create abstract authenticator")
 	}
