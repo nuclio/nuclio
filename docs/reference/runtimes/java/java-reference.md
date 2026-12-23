@@ -121,7 +121,7 @@ ARG NUCLIO_ONBUILD_IMAGE=nuclio/handler-builder-java-onbuild:${NUCLIO_LABEL}-${N
 FROM ${NUCLIO_ONBUILD_IMAGE} as builder
 
 # Supplies uhttpc, used for healthcheck
-FROM nuclio/uhttpc:0.0.1-amd64 as uhttpc
+FROM quay.io/nuclio/uhttpc:0.0.5-amd64 as uhttpc
 
 # From the base image
 FROM ${NUCLIO_BASE_IMAGE}
