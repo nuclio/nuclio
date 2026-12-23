@@ -40,7 +40,7 @@ func StringToStringMap(source string, separator string) map[string]string {
 	result := map[string]string{}
 
 	for _, keyAndValue := range separatedString {
-		kv := strings.Split(keyAndValue, separator)
+		kv := strings.SplitN(keyAndValue, separator, 2)
 
 		if len(kv) > 1 {
 			result[kv[0]] = kv[1]
