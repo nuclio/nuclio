@@ -19,10 +19,15 @@ limitations under the License.
 package authproxy
 
 import (
+	"context"
+	stderrors "errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/nuclio/nuclio/pkg/auth"
 	"github.com/nuclio/nuclio/pkg/common"
@@ -32,6 +37,7 @@ import (
 	kubeclient "github.com/nuclio/nuclio/pkg/platform/kube/clients/kube"
 	nuclioiofake "github.com/nuclio/nuclio/pkg/platform/kube/clients/nuclio/clientset/versioned/fake"
 
+	"github.com/nuclio/errors"
 	"github.com/nuclio/logger"
 	nucliozap "github.com/nuclio/zap"
 	"github.com/stretchr/testify/suite"
@@ -64,7 +70,7 @@ func (suite *AuthProxyTestSuite) SetupTest() {
 // TestModeNoneAllows verifies none mode admits without calling the auth-url.
 // validateConfiguration permits an empty authURL for ModeNone, so the test reflects that.
 func (suite *AuthProxyTestSuite) TestModeNoneAllows() {
-	authenticator, err := NewReverseProxyAuthenticator(suite.logger, "", "", auth.KindIguazioV4, auth.FunctionAuthConfig{Mode: auth.AuthenticationModeNone})
+	authenticator, err := NewReverseProxyAuthenticator(suite.logger, "", "", auth.KindIguazioV4, auth.FunctionAuthConfig{Mode: auth.AuthenticationModeNone}, 0)
 	suite.Require().NoError(err)
 
 	recorder := httptest.NewRecorder()
@@ -76,7 +82,7 @@ func (suite *AuthProxyTestSuite) TestModeAPI() {
 	stub := suite.newAuthURLStub()
 	defer stub.close()
 
-	authenticator, err := NewReverseProxyAuthenticator(suite.logger, stub.server.URL, "", auth.KindIguazioV4, auth.FunctionAuthConfig{Mode: auth.AuthenticationModeAPI})
+	authenticator, err := NewReverseProxyAuthenticator(suite.logger, stub.server.URL, "", auth.KindIguazioV4, auth.FunctionAuthConfig{Mode: auth.AuthenticationModeAPI}, 0)
 	suite.Require().NoError(err)
 
 	suite.Run("valid is admitted with identity headers", func() {
@@ -107,7 +113,7 @@ func (suite *AuthProxyTestSuite) TestModeBrowser() {
 	stub := suite.newAuthURLStub()
 	defer stub.close()
 
-	authenticator, err := NewReverseProxyAuthenticator(suite.logger, stub.server.URL, testSigninURL, auth.KindIguazioV4, auth.FunctionAuthConfig{Mode: auth.AuthenticationModeBrowser})
+	authenticator, err := NewReverseProxyAuthenticator(suite.logger, stub.server.URL, testSigninURL, auth.KindIguazioV4, auth.FunctionAuthConfig{Mode: auth.AuthenticationModeBrowser}, 0)
 	suite.Require().NoError(err)
 
 	suite.Run("invalid redirects to sign-in with rd", func() {
@@ -148,7 +154,8 @@ func (suite *AuthProxyTestSuite) TestModeBasicAuth() {
 		"",
 		"",
 		auth.KindIguazioV4,
-		auth.FunctionAuthConfig{Mode: auth.AuthenticationModeBasicAuth, BasicAuthUsername: "user", BasicAuthPassword: "pass"})
+		auth.FunctionAuthConfig{Mode: auth.AuthenticationModeBasicAuth, BasicAuthUsername: "user", BasicAuthPassword: "pass"},
+		0)
 	suite.Require().NoError(err)
 
 	suite.Run("valid credentials admitted locally", func() {
@@ -173,7 +180,7 @@ func (suite *AuthProxyTestSuite) TestAuthenticatorKindForwardedAndCannotBypass()
 	stub := suite.newAuthURLStub()
 	defer stub.close()
 
-	authenticator, err := NewReverseProxyAuthenticator(suite.logger, stub.server.URL, "", auth.KindIguazioV4, auth.FunctionAuthConfig{Mode: auth.AuthenticationModeAPI})
+	authenticator, err := NewReverseProxyAuthenticator(suite.logger, stub.server.URL, "", auth.KindIguazioV4, auth.FunctionAuthConfig{Mode: auth.AuthenticationModeAPI}, 0)
 	suite.Require().NoError(err)
 
 	suite.Run("kind forwarded on valid credential", func() {
@@ -201,7 +208,7 @@ func (suite *AuthProxyTestSuite) TestFailClosedOnUpstreamError() {
 		}))
 		defer errorServer.Close()
 
-		authenticator, err := NewReverseProxyAuthenticator(suite.logger, errorServer.URL, "", auth.KindIguazioV4, auth.FunctionAuthConfig{Mode: auth.AuthenticationModeAPI})
+		authenticator, err := NewReverseProxyAuthenticator(suite.logger, errorServer.URL, "", auth.KindIguazioV4, auth.FunctionAuthConfig{Mode: auth.AuthenticationModeAPI}, 0)
 		suite.Require().NoError(err)
 		recorder := httptest.NewRecorder()
 		suite.Require().False(authenticator.Authenticate(recorder, suite.authenticatedRequest(validToken)))
@@ -211,12 +218,322 @@ func (suite *AuthProxyTestSuite) TestFailClosedOnUpstreamError() {
 	suite.Run("transport error to auth-url", func() {
 
 		// nothing is listening here -> connection refused
-		authenticator, err := NewReverseProxyAuthenticator(suite.logger, "http://127.0.0.1:1", "", auth.KindIguazioV4, auth.FunctionAuthConfig{Mode: auth.AuthenticationModeAPI})
+		authenticator, err := NewReverseProxyAuthenticator(suite.logger, "http://127.0.0.1:1", "", auth.KindIguazioV4, auth.FunctionAuthConfig{Mode: auth.AuthenticationModeAPI}, 0)
 		suite.Require().NoError(err)
 		recorder := httptest.NewRecorder()
 		suite.Require().False(authenticator.Authenticate(recorder, suite.authenticatedRequest(validToken)))
 		suite.Require().Equal(http.StatusUnauthorized, recorder.Code)
 	})
+}
+
+// TestUpstreamOverloadDoesNotRejectValidToken when the auth-url sheds load with 503
+// the caller holding a valid token must not be told 401 (bad credentials).
+func (suite *AuthProxyTestSuite) TestUpstreamOverloadDoesNotRejectValidToken() {
+	for _, testCase := range []struct {
+		name        string
+		capacity    int64 // concurrent auth-url calls admitted, the rest are shed with 503 + Retry-After
+		requests    int
+		concurrency int
+	}{
+		{
+			name:        "auth-url sheds every call",
+			capacity:    0,
+			requests:    1,
+			concurrency: 1,
+		},
+		{
+			name:        "burst against a limited auth-url",
+			capacity:    5,
+			requests:    200,
+			concurrency: 100,
+		},
+	} {
+		suite.Run(testCase.name, func() {
+			var inFlight, shed atomic.Int64
+			limitedServer := httptest.NewServer(http.HandlerFunc(func(responseWriter http.ResponseWriter, _ *http.Request) {
+				if inFlight.Add(1) > testCase.capacity {
+					inFlight.Add(-1)
+					shed.Add(1)
+					responseWriter.Header().Set("Retry-After", "1")
+					responseWriter.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+				defer inFlight.Add(-1)
+				time.Sleep(20 * time.Millisecond)
+				responseWriter.WriteHeader(http.StatusOK)
+				_, _ = responseWriter.Write([]byte(`{"metadata":{"username":"alice","id":"user-1"}}`))
+			}))
+			defer limitedServer.Close()
+
+			authenticator, err := NewReverseProxyAuthenticator(suite.logger, limitedServer.URL, "", auth.KindIguazioV4, auth.FunctionAuthConfig{Mode: auth.AuthenticationModeAPI}, 1)
+			suite.Require().NoError(err)
+
+			var unauthorized, unavailable, admitted atomic.Int64
+			semaphore := make(chan struct{}, testCase.concurrency)
+			var waitGroup sync.WaitGroup
+			for i := 0; i < testCase.requests; i++ {
+				semaphore <- struct{}{}
+				waitGroup.Go(func() {
+					defer func() { <-semaphore }()
+					recorder := httptest.NewRecorder()
+					if authenticator.Authenticate(recorder, suite.authenticatedRequest(validToken)) {
+						admitted.Add(1)
+						return
+					}
+					switch recorder.Code {
+					case http.StatusUnauthorized:
+						unauthorized.Add(1)
+					case http.StatusServiceUnavailable:
+						unavailable.Add(1)
+					}
+				})
+			}
+			waitGroup.Wait()
+
+			suite.logger.InfoWith("Overload result",
+				"shedByAuthURL", shed.Load(),
+				"admitted", admitted.Load(),
+				"got401", unauthorized.Load(),
+				"got503", unavailable.Load())
+			suite.Require().Greater(shed.Load(), int64(0), "auth-url never shed, the load is too small to reproduce")
+			suite.Require().Zero(unauthorized.Load(), "valid token must never get 401 because the auth-url shed load")
+			suite.Require().Equal(int64(testCase.requests), admitted.Load()+unavailable.Load(),
+				"every request is either admitted or told 503")
+		})
+	}
+}
+
+// TestAuthURLRetry verifies only a 503 from the auth-url is retried, sleeping its Retry-After (default 1s),
+// and that the caller gets 503 once the retries run out.
+func (suite *AuthProxyTestSuite) TestAuthURLRetry() {
+	for _, testCase := range []struct {
+		name                  string
+		mode                  auth.AuthenticationMode
+		upstreamStatuses      []int // answered in order, the last one repeats
+		retryAfterHeader      string
+		retries               int
+		contextTimeout        time.Duration
+		cancelContextAfter    time.Duration
+		expectedAdmitted      bool
+		expectedStatus        int
+		expectedCalls         int
+		expectedMinimumWaited time.Duration
+	}{
+		{
+			name:                  "503 then success is admitted",
+			mode:                  auth.AuthenticationModeAPI,
+			upstreamStatuses:      []int{http.StatusServiceUnavailable, http.StatusOK},
+			retryAfterHeader:      "1",
+			retries:               3,
+			expectedAdmitted:      true,
+			expectedCalls:         2,
+			expectedMinimumWaited: time.Second,
+		},
+		{
+			name:             "503 until retries run out answers 503",
+			mode:             auth.AuthenticationModeAPI,
+			upstreamStatuses: []int{http.StatusServiceUnavailable},
+			retryAfterHeader: "1",
+			retries:          2,
+			expectedStatus:   http.StatusServiceUnavailable,
+			expectedCalls:    3,
+		},
+		{
+			name:             "503 in browser mode answers 503, not a sign-in redirect",
+			mode:             auth.AuthenticationModeBrowser,
+			upstreamStatuses: []int{http.StatusServiceUnavailable},
+			retryAfterHeader: "1",
+			retries:          1,
+			expectedStatus:   http.StatusServiceUnavailable,
+			expectedCalls:    2,
+		},
+		{
+			name:             "missing Retry-After falls back to one second",
+			mode:             auth.AuthenticationModeAPI,
+			upstreamStatuses: []int{http.StatusServiceUnavailable},
+			retries:          1,
+			expectedStatus:   http.StatusServiceUnavailable,
+			expectedCalls:    2,
+		},
+		{
+			name:             "unparsable Retry-After falls back to one second",
+			mode:             auth.AuthenticationModeAPI,
+			upstreamStatuses: []int{http.StatusServiceUnavailable},
+			retryAfterHeader: "soon",
+			retries:          1,
+			expectedStatus:   http.StatusServiceUnavailable,
+			expectedCalls:    2,
+		},
+		{
+			name:             "context timeout while retrying answers 503",
+			mode:             auth.AuthenticationModeAPI,
+			upstreamStatuses: []int{http.StatusServiceUnavailable},
+			retryAfterHeader: "1",
+			retries:          3,
+			contextTimeout:   300 * time.Millisecond,
+			expectedStatus:   http.StatusServiceUnavailable,
+			expectedCalls:    1,
+		},
+		{
+			name:               "request canceled while retrying is not a 5xx",
+			mode:               auth.AuthenticationModeAPI,
+			upstreamStatuses:   []int{http.StatusServiceUnavailable},
+			retryAfterHeader:   "1",
+			retries:            3,
+			cancelContextAfter: 300 * time.Millisecond,
+
+			// the client is gone, so nobody reads this response
+			expectedStatus: http.StatusUnauthorized,
+			expectedCalls:  1,
+		},
+		{
+			name:             "401 is not retried",
+			mode:             auth.AuthenticationModeAPI,
+			upstreamStatuses: []int{http.StatusUnauthorized},
+			retries:          3,
+			expectedStatus:   http.StatusUnauthorized,
+			expectedCalls:    1,
+		},
+		{
+			name:             "500 is not retried",
+			mode:             auth.AuthenticationModeAPI,
+			upstreamStatuses: []int{http.StatusInternalServerError},
+			retries:          3,
+			expectedStatus:   http.StatusUnauthorized,
+			expectedCalls:    1,
+		},
+	} {
+		suite.Run(testCase.name, func() {
+			var calls atomic.Int64
+			upstream := httptest.NewServer(http.HandlerFunc(func(responseWriter http.ResponseWriter, _ *http.Request) {
+				index := min(int(calls.Add(1))-1, len(testCase.upstreamStatuses)-1)
+				status := testCase.upstreamStatuses[index]
+				if status == http.StatusServiceUnavailable && testCase.retryAfterHeader != "" {
+					responseWriter.Header().Set("Retry-After", testCase.retryAfterHeader)
+				}
+				responseWriter.WriteHeader(status)
+				if status == http.StatusOK {
+					_, _ = responseWriter.Write([]byte(`{"metadata":{"username":"alice","id":"user-1"}}`))
+				}
+			}))
+			defer upstream.Close()
+
+			authenticator, err := NewReverseProxyAuthenticator(suite.logger,
+				upstream.URL,
+				"https://signin.example.com/start",
+				auth.KindIguazioV4,
+				auth.FunctionAuthConfig{Mode: testCase.mode},
+				testCase.retries)
+			suite.Require().NoError(err)
+
+			requestContext, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if testCase.contextTimeout > 0 {
+				requestContext, cancel = context.WithTimeout(requestContext, testCase.contextTimeout)
+				defer cancel()
+			}
+			if testCase.cancelContextAfter > 0 {
+				time.AfterFunc(testCase.cancelContextAfter, cancel)
+			}
+
+			recorder := httptest.NewRecorder()
+			start := time.Now()
+			admitted := authenticator.Authenticate(recorder, suite.authenticatedRequest(validToken).WithContext(requestContext))
+
+			suite.Require().Equal(testCase.expectedAdmitted, admitted)
+			suite.Require().Equal(testCase.expectedCalls, int(calls.Load()))
+			suite.Require().GreaterOrEqual(time.Since(start), testCase.expectedMinimumWaited)
+			if !admitted {
+				suite.Require().Equal(testCase.expectedStatus, recorder.Code)
+			}
+		})
+	}
+}
+
+// TestMapAuthError verifies how the outcome of the retry loop maps to the error the caller acts on: a timeout and
+// exhausted retries stay a ServiceUnavailableError (503), a canceled request does not, and a final result stays as is.
+func (suite *AuthProxyTestSuite) TestMapAuthError() {
+	expiredContext, cancelExpired := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancelExpired()
+	canceledContext, cancelCanceled := context.WithCancel(context.Background())
+	cancelCanceled()
+
+	unavailableErr := errors.Wrap(&auth.ServiceUnavailableError{}, "Authentication failed")
+
+	for _, testCase := range []struct {
+		name                string
+		ctx                 context.Context
+		err                 error
+		retryErr            error
+		retries             int
+		expectedNil         bool
+		expectedError       string
+		expectedUnavailable bool
+		expectedCanceled    bool
+	}{
+		{
+			name:        "success is returned as is",
+			ctx:         context.Background(),
+			retries:     1,
+			expectedNil: true,
+		},
+		{
+			name:        "a non-503 error is returned as is",
+			ctx:         context.Background(),
+			err:         errors.New("Invalid credentials"),
+			retries:     1,
+			expectedNil: true,
+		},
+		{
+			name:                "still 503 after the retries is a 503",
+			ctx:                 context.Background(),
+			err:                 unavailableErr,
+			retries:             3,
+			expectedError:       "Auth-url is still unavailable after 3 retries",
+			expectedUnavailable: true,
+		},
+		{
+			name:                "retry helper timeout keeps the 503",
+			ctx:                 context.Background(),
+			err:                 unavailableErr,
+			retryErr:            errors.New("Timed out waiting until successful"),
+			retries:             2,
+			expectedError:       "Failed to authenticate auth-url with retries: Timed out waiting until successful",
+			expectedUnavailable: true,
+		},
+		{
+			name:                "context deadline is a 503",
+			ctx:                 expiredContext,
+			err:                 errors.New("Failed to construct and send identity request"),
+			retries:             2,
+			expectedError:       "Timed out retrying the auth-url after 2 retries",
+			expectedUnavailable: true,
+		},
+		{
+			name:             "canceled request is not a 503",
+			ctx:              canceledContext,
+			err:              unavailableErr,
+			retries:          1,
+			expectedError:    "Request was canceled while retrying the auth-url",
+			expectedCanceled: true,
+		},
+	} {
+		suite.Run(testCase.name, func() {
+			authenticator := &abstractAuthenticator{logger: suite.logger, authURLRetries: 3}
+
+			mappedErr := authenticator.mapAuthError(testCase.ctx, testCase.err, testCase.retryErr, testCase.retries)
+
+			if testCase.expectedNil {
+				suite.Require().NoError(mappedErr)
+				return
+			}
+			suite.Require().ErrorContains(mappedErr, testCase.expectedError)
+
+			var unavailableTarget *auth.ServiceUnavailableError
+			suite.Require().Equal(testCase.expectedUnavailable, stderrors.As(mappedErr, &unavailableTarget))
+			suite.Require().Equal(testCase.expectedCanceled, stderrors.Is(mappedErr, context.Canceled))
+		})
+	}
 }
 
 // TestCRDAuthenticatorResolvesFunctionAuthConfig verifies the authOnly provider resolves the mode from the
@@ -261,7 +578,7 @@ func (suite *AuthProxyTestSuite) TestCRDAuthenticatorResolvesFunctionAuthConfig(
 
 	kubeClientSet := kubeclient.NewClientWithRetryFromClient(k8sfake.NewClientset(functionSecret))
 	nuclioClientSet := nuclioiofake.NewSimpleClientset(apiFunction, basicAuthFunction, scrubbedFunction)
-	authenticator, err := NewAuthOnlyAuthenticator(suite.logger, stub.server.URL, "", auth.KindIguazioV4, nuclioClientSet, kubeClientSet, testNamespace)
+	authenticator, err := NewAuthOnlyAuthenticator(suite.logger, stub.server.URL, "", auth.KindIguazioV4, nuclioClientSet, kubeClientSet, testNamespace, 0)
 	suite.Require().NoError(err)
 
 	suite.Run("api function resolved and valid credential admitted", func() {
