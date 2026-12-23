@@ -21,6 +21,7 @@ import (
 	"net/http"
 
 	"github.com/nuclio/nuclio/pkg/auth"
+	"github.com/nuclio/nuclio/pkg/auth/configReloader"
 	"github.com/nuclio/nuclio/pkg/auth/jwtvalidator"
 	"github.com/nuclio/nuclio/pkg/common"
 	"github.com/nuclio/nuclio/pkg/common/headers"
@@ -30,6 +31,7 @@ import (
 
 	"github.com/nuclio/errors"
 	"github.com/nuclio/logger"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -39,6 +41,7 @@ import (
 type authOnlyAuthenticator struct {
 	*abstractAuthenticator
 	nuclioClientSet nuclioioclient.Interface
+	kubeClientSet   kubeclient.Client
 	scrubber        *functionconfig.Scrubber
 	namespace       string
 
@@ -66,6 +69,7 @@ func NewAuthOnlyAuthenticator(parentLogger logger.Logger,
 	return &authOnlyAuthenticator{
 		abstractAuthenticator: abstract,
 		nuclioClientSet:       nuclioClientSet,
+		kubeClientSet:         kubeClientSet,
 
 		// sensitive-field regexes are only needed for scrubbing; restoring just replaces $ref:
 		// placeholders from the function's Secret, so nil is fine here
@@ -102,11 +106,27 @@ func (a *authOnlyAuthenticator) authenticateTarget(responseWriter http.ResponseW
 		http.Error(responseWriter, "Forbidden", http.StatusForbidden)
 		return false
 	}
-	return a.decide(responseWriter, request, authConfig, nil)
+
+	// only external mode needs the project's trusted issuer; it is read on every request
+	var issuer *configReloader.Config
+	if authConfig.Mode == auth.AuthenticationModeExternal {
+		issuer, err = a.getIssuer(request.Context(), authConfig)
+		if err != nil {
+
+			// can't determine the issuer -> fail closed
+			a.logger.WarnWithCtx(request.Context(),
+				"Failed to resolve function issuer, failing closed",
+				"functionName", functionName,
+				"err", errors.GetErrorStackString(err, -1))
+			http.Error(responseWriter, "Forbidden", http.StatusForbidden)
+			return false
+		}
+	}
+	return a.decide(responseWriter, request, authConfig, issuer)
 }
 
-// getAuthSpec reads the target function's CRD, extracts its auth config, and (only for basicAuth)
-// restores scrubbed credentials from the function's dedicated Secret.
+// getAuthSpec reads the target function's CRD and extracts its auth config. For basicAuth it restores scrubbed
+// credentials from the function's dedicated Secret, and for external mode it adds the function's project name.
 func (a *authOnlyAuthenticator) getAuthSpec(ctx context.Context, functionName string) (auth.FunctionAuthConfig, error) {
 	function, err := a.nuclioClientSet.
 		NuclioV1beta1().
@@ -121,25 +141,63 @@ func (a *authOnlyAuthenticator) getAuthSpec(ctx context.Context, functionName st
 		return auth.FunctionAuthConfig{}, errors.Wrapf(err, "Failed to read auth config for function %s", functionName)
 	}
 
-	// the scrubber is only needed for basicAuth: it replaces $ref: placeholders with the real
-	// credentials stored in the function's dedicated Secret; other modes have no sensitive fields
-	if authConfig.Mode != auth.AuthenticationModeBasicAuth {
-		return authConfig, nil
+	switch authConfig.Mode {
+	case auth.AuthenticationModeBasicAuth:
+		// the scrubber is only needed for basicAuth: it replaces $ref: placeholders with the real
+		// credentials stored in the function's dedicated Secret; other modes have no sensitive fields
+		functionConfig := &functionconfig.Config{
+			Meta: functionconfig.Meta{
+				Name:      function.Name,
+				Namespace: function.Namespace,
+			},
+			Spec: function.Spec,
+		}
+		restoredConfig, err := a.scrubber.RestoreFunctionConfig(ctx, functionConfig, common.KubePlatformName)
+		if err != nil {
+			return auth.FunctionAuthConfig{}, errors.Wrapf(err, "Failed to restore function %s secrets", functionName)
+		}
+		authConfig, err = functionAuthConfigFromSpec(&restoredConfig.Spec)
+		if err != nil {
+			return auth.FunctionAuthConfig{}, errors.Wrapf(err, "Failed to read auth config for function %s", functionName)
+		}
+	case auth.AuthenticationModeExternal:
+		authConfig.ProjectName = function.Labels[common.NuclioResourceLabelKeyProjectName]
+		// projectName is required for external-mode functions, since the trusted issuers ConfigMap is per-project
+		if authConfig.ProjectName == "" {
+			return auth.FunctionAuthConfig{}, errors.Errorf("Failed to resolve project name for function %s", functionName)
+		}
 	}
+	return authConfig, nil
+}
 
-	functionConfig := &functionconfig.Config{
-		Meta: functionconfig.Meta{
-			Name:      function.Name,
-			Namespace: function.Namespace,
-		},
-		Spec: function.Spec,
-	}
-	restoredConfig, err := a.scrubber.RestoreFunctionConfig(ctx, functionConfig, common.KubePlatformName)
+// getIssuer reads the external-mode function's trusted issuer entry. The issuers of a project live in one
+// ConfigMap, named after the platform-configured prefix and the project name, with a key per issuer named after it.
+func (a *authOnlyAuthenticator) getIssuer(ctx context.Context, functionAuthConfig auth.FunctionAuthConfig) (*configReloader.Config, error) {
+	configMapName := auth.IssuerConfigMapName(a.issuerConfigMapPrefix, functionAuthConfig.ProjectName)
+	configMap, err := a.kubeClientSet.GetConfigMap(ctx, a.namespace, configMapName)
 	if err != nil {
-		return auth.FunctionAuthConfig{}, errors.Wrapf(err, "Failed to restore function %s secrets", functionName)
+		if apierrors.IsNotFound(err) {
+			return nil, errors.Wrapf(err, "Issuers ConfigMap of the project is missing (project=%s, configMap=%s)",
+				functionAuthConfig.ProjectName,
+				configMapName)
+		}
+		return nil, errors.Wrapf(err, "Failed to get issuers ConfigMap %s", configMapName)
 	}
 
-	return functionAuthConfigFromSpec(&restoredConfig.Spec)
+	issuerContent, found := configMap.Data[functionAuthConfig.ExternalIssuer]
+	if !found {
+		return nil, errors.Errorf("Issuer is not defined in the project (project=%s, issuer=%s)",
+			functionAuthConfig.ProjectName,
+			functionAuthConfig.ExternalIssuer)
+	}
+
+	issuer, err := configReloader.ParseConfig([]byte(issuerContent))
+	if err != nil {
+		return nil, errors.Wrapf(err, "Failed to read issuer entry (project=%s, issuer=%s)",
+			functionAuthConfig.ProjectName,
+			functionAuthConfig.ExternalIssuer)
+	}
+	return issuer, nil
 }
 
 // functionAuthConfigFromSpec resolves the authentication config from the function's HTTP trigger.
