@@ -22,16 +22,13 @@ package authproxy
 import (
 	"context"
 	"crypto/subtle"
-	stderrors "errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 
 	"github.com/nuclio/nuclio/pkg/auth"
 	"github.com/nuclio/nuclio/pkg/auth/factory"
-	"github.com/nuclio/nuclio/pkg/common"
 	"github.com/nuclio/nuclio/pkg/common/headers"
 
 	"github.com/nuclio/errors"
@@ -58,10 +55,9 @@ func newAuthInstance(parentLogger logger.Logger, authURL string, authKind auth.K
 // abstractAuthenticator holds the shared authentication logic embedded by every topology. Given a resolved
 // auth.FunctionAuthConfig it verifies basicAuth locally, calls the auth-url for api/browser, and always fails closed on error.
 type abstractAuthenticator struct {
-	logger         logger.Logger
-	auth           auth.Auth
-	signinURL      *url.URL
-	authURLRetries int
+	logger    logger.Logger
+	auth      auth.Auth
+	signinURL *url.URL
 }
 
 // newAbstractAuthenticator builds the shared decision logic. authURL is guaranteed non-empty by the
@@ -69,8 +65,7 @@ type abstractAuthenticator struct {
 // callAuthURL so the auth instance is effectively unused for them.
 func newAbstractAuthenticator(parentLogger logger.Logger,
 	authURL, signinURL string,
-	authKind auth.Kind,
-	authURLRetries int) (*abstractAuthenticator, error) {
+	authKind auth.Kind) (*abstractAuthenticator, error) {
 	parsed, err := url.Parse(signinURL)
 	if err != nil {
 		return nil, errors.Wrapf(err, "Failed to parse sign-in URL")
@@ -80,10 +75,9 @@ func newAbstractAuthenticator(parentLogger logger.Logger,
 		return nil, errors.Wrap(err, "Failed to create auth instance")
 	}
 	return &abstractAuthenticator{
-		logger:         parentLogger,
-		auth:           authInstance,
-		signinURL:      parsed,
-		authURLRetries: authURLRetries,
+		logger:    parentLogger,
+		auth:      authInstance,
+		signinURL: parsed,
 	}, nil
 }
 
@@ -136,7 +130,7 @@ func (a *abstractAuthenticator) callAuthURL(responseWriter http.ResponseWriter, 
 	defer cancel()
 
 	// Retrying here keeps the sleeps inside AuthTimeout and leaves the shared pkg/auth callers untouched.
-	session, err := a.authenticateWithRetry(ctx, request)
+	session, err := a.auth.Authenticate(request.WithContext(ctx), &auth.Options{})
 	if err != nil {
 		a.logger.WarnWithCtx(ctx,
 			"Authentication failed, rejecting request",
@@ -206,67 +200,4 @@ func originalURL(request *http.Request) string {
 		host = forwardedHost
 	}
 	return fmt.Sprintf("https://%s%s", host, request.URL.RequestURI())
-}
-
-// authenticateWithRetry authenticates against the auth-url with a bounded timeout, retrying on 503 ServiceUnavailable errors.
-func (a *abstractAuthenticator) authenticateWithRetry(ctx context.Context, request *http.Request) (session auth.Session, err error) {
-	session, err = a.auth.Authenticate(request.WithContext(ctx), &auth.Options{})
-
-	// retry only on 503 ServiceUnavailable errors; other errors (including 401 Unauthorized) are not retried
-	var unavailableErr *auth.ServiceUnavailableError
-	if !stderrors.As(err, &unavailableErr) {
-		return session, err
-	}
-
-	retryAfter := retryAfterOrDefault(unavailableErr)
-	time.Sleep(retryAfter)
-
-	retries := 0
-	retryErr := common.RetryUntilSuccessful(AuthTimeout, retryAfter, func() bool {
-		// if the request was canceled or timed out, stop retrying and return the context error
-		if ctx.Err() != nil {
-			return true
-		}
-
-		retries++
-		a.logger.WarnWithCtx(ctx,
-			"Auth-url is unavailable, retrying",
-			"retry", retries,
-			"retries", a.authURLRetries,
-			"retryAfter", retryAfter.String())
-
-		session, err = a.auth.Authenticate(request.WithContext(ctx), &auth.Options{})
-		return !auth.IsServiceUnavailableError(err) || retries >= a.authURLRetries
-	})
-
-	if mappedErr := a.mapAuthError(ctx, err, retryErr, retries); mappedErr != nil {
-		return nil, mappedErr
-	}
-	return session, err
-}
-
-// mapAuthError maps the outcome of the retry loop to a final error for the caller.
-func (a *abstractAuthenticator) mapAuthError(ctx context.Context, err error, retryErr error, retries int) error {
-	switch {
-	case stderrors.Is(ctx.Err(), context.DeadlineExceeded):
-		return errors.Wrapf(&auth.ServiceUnavailableError{}, "Timed out retrying the auth-url after %d retries", retries)
-	case ctx.Err() != nil:
-		return errors.Wrap(ctx.Err(), "Request was canceled while retrying the auth-url")
-	case retryErr != nil:
-		return errors.Wrapf(err, "Failed to authenticate auth-url with retries: %s", retryErr.Error())
-	}
-
-	if auth.IsServiceUnavailableError(err) {
-		return errors.Wrapf(err, "Auth-url is still unavailable after %d retries", a.authURLRetries)
-	}
-	return nil
-}
-
-// retryAfterOrDefault returns the sleep before the next attempt: the error's Retry-After, or the default
-// when it is missing, capped at maxRetryAfter.
-func retryAfterOrDefault(unavailableErr *auth.ServiceUnavailableError) time.Duration {
-	if unavailableErr.RetryAfter == nil {
-		return defaultRetryAfter
-	}
-	return min(*unavailableErr.RetryAfter, maxRetryAfter)
 }

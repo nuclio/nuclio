@@ -20,9 +20,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"strconv"
-	"strings"
-	"time"
 
 	authpkg "github.com/nuclio/nuclio/pkg/auth"
 	"github.com/nuclio/nuclio/pkg/auth/iguazio"
@@ -85,7 +82,7 @@ func (a *Auth) ValidateResponse(response *http.Response) error {
 	case http.StatusAccepted, http.StatusOK:
 		return nil
 	case http.StatusServiceUnavailable:
-		return a.authUnavailableErrorFromResponse(response)
+		return iguazio.ServiceUnavailableErrorFromResponse(response)
 	default:
 		return nuclio.NewErrInternalServerError(fmt.Sprintf("Unexpected response from identity endpoint: %d", response.StatusCode))
 	}
@@ -106,20 +103,4 @@ func (a *Auth) BuildSessionFromResponse(response *http.Response, authParams *igu
 	}
 
 	return NewSession(resp.Metadata.Username, resp.Metadata.ID, groupIDs, authParams.GetAuthorizationHeader()), nil
-}
-
-// authUnavailableErrorFromResponse creates a ServiceUnavailableError from the response, extracting the Retry-After header if present.
-func (a *Auth) authUnavailableErrorFromResponse(response *http.Response) error {
-	unavailableErr := &authpkg.ServiceUnavailableError{}
-
-	headerValue := strings.TrimSpace(response.Header.Get(headers.RetryAfter))
-	if headerValue == "" {
-		return unavailableErr
-	}
-
-	if seconds, err := strconv.Atoi(headerValue); err == nil && seconds >= 0 {
-		retryAfter := time.Duration(seconds) * time.Second
-		unavailableErr.RetryAfter = &retryAfter
-	}
-	return unavailableErr
 }

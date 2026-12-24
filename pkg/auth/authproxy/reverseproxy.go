@@ -38,8 +38,7 @@ func NewReverseProxyAuthenticator(parentLogger logger.Logger,
 	authURL string,
 	signinURL string,
 	authKind auth.Kind,
-	authConfig auth.FunctionAuthConfig,
-	authURLRetries int) (Authenticator, error) {
+	authConfig auth.FunctionAuthConfig) (Authenticator, error) {
 	parentLogger.InfoWith("Creating reverse-proxy authenticator", "authURL", authURL, "signinURL", signinURL, "authMode", authConfig.Mode)
 
 	// If basicAuth is configured, the plaintext password is hashed with bcrypt and discarded so it is never held in memory
@@ -51,7 +50,7 @@ func NewReverseProxyAuthenticator(parentLogger logger.Logger,
 		authConfig.BasicAuthPasswordHash = hash
 		authConfig.BasicAuthPassword = ""
 	}
-	abstract, err := newAbstractAuthenticator(parentLogger, authURL, signinURL, authKind, authURLRetries)
+	abstract, err := newAbstractAuthenticator(parentLogger, authURL, signinURL, authKind)
 	if err != nil {
 		return nil, errors.Wrap(err, "Failed to create reverse-proxy authenticator")
 	}

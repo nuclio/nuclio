@@ -20,10 +20,13 @@ import (
 	"context"
 	"crypto/sha256"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 
 	authpkg "github.com/nuclio/nuclio/pkg/auth"
 	"github.com/nuclio/nuclio/pkg/auth/utils"
+	"github.com/nuclio/nuclio/pkg/common/headers"
 
 	"github.com/nuclio/errors"
 )
@@ -110,4 +113,21 @@ func (a *AuthParameters) TimeUntilExpiration(maxTime time.Duration) (time.Durati
 		return remaining, nil
 	}
 	return maxTime, nil
+}
+
+// ServiceUnavailableErrorFromResponse creates a ServiceUnavailableError from a 503 response, extracting the
+// Retry-After header (delay-seconds form) when it is present and valid.
+func ServiceUnavailableErrorFromResponse(response *http.Response) error {
+	unavailableErr := &authpkg.ServiceUnavailableError{}
+
+	headerValue := strings.TrimSpace(response.Header.Get(headers.RetryAfter))
+	if headerValue == "" {
+		return unavailableErr
+	}
+
+	if seconds, err := strconv.Atoi(headerValue); err == nil && seconds >= 0 {
+		retryAfter := time.Duration(seconds) * time.Second
+		unavailableErr.RetryAfter = &retryAfter
+	}
+	return unavailableErr
 }

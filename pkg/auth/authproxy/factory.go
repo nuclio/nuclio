@@ -38,11 +38,10 @@ func NewAuthenticator(
 	staticAuthConfig auth.FunctionAuthConfig,
 	kubeconfigPath string,
 	namespace string,
-	authURLRetries int,
 ) (Authenticator, error) {
 	switch mode {
 	case auth.ProxyModeReverseProxy:
-		return NewReverseProxyAuthenticator(parentLogger, authURL, signinURL, authKind, staticAuthConfig, authURLRetries)
+		return NewReverseProxyAuthenticator(parentLogger, authURL, signinURL, authKind, staticAuthConfig)
 	case auth.ProxyModeAuthOnly:
 		clientConfig, err := common.GetClientConfig(kubeconfigPath)
 		if err != nil {
@@ -56,7 +55,7 @@ func NewAuthenticator(
 		if err != nil {
 			return nil, errors.Wrap(err, "Failed to create kube client set")
 		}
-		return NewAuthOnlyAuthenticator(parentLogger, authURL, signinURL, authKind, nuclioClientSet, kubeClientSet, namespace, authURLRetries)
+		return NewAuthOnlyAuthenticator(parentLogger, authURL, signinURL, authKind, nuclioClientSet, kubeClientSet, namespace)
 	default:
 		return nil, errors.Errorf("Unknown auth-proxy mode: %s", mode)
 	}

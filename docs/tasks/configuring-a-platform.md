@@ -209,7 +209,6 @@ Configuration options:
 - `authSidecarImage` (string, required when `functionAuthenticationEnabled: true`) - The container image URI for the auth-proxy sidecar. This image is automatically injected into each function pod running on Kubernetes. Example: `"nuclio/auth-proxy:latest"` or `"my-registry.example.com/nuclio/auth-proxy:v1.0.0"`.
 - `allowedModes` (list of strings, optional) - Restricts which authentication modes are permitted for HTTP triggers on the platform. If not specified, the default modes are: `none`, `api`, `browser`, `basicAuth`. Example: `["none", "api"]` to allow only unauthenticated and API-level auth.
 - `defaultMode` (string, optional, default: `none`) - The default authentication mode applied to HTTP triggers that do not explicitly set `authenticationMode`. Must be one of the allowed modes.
-- `authURLRetries` (int, optional, default: `3`) - How many times the auth-proxy retries a call to `authURL` that was answered with `503`. Between retries it sleeps for the response's `Retry-After` value (in seconds), or 1 second if the header is missing or unparsable, capped at 5 seconds. If the auth service is still unavailable after the retries, the auth-proxy answers the client with `503` instead of `401`. Unset or negative values fall back to the default.
 
 Example platform configuration with function authentication enabled:
 
@@ -224,7 +223,6 @@ authentication:
     - "api"
     - "browser"
   defaultMode: "api"
-  authURLRetries: 3
 ```
 
 After enabling authentication in the platform config, configure the desired authentication mode on individual functions using the HTTP trigger's `authenticationMode` attribute. See the [HTTP trigger reference](../reference/triggers/http.md#attributes) for available modes (`none`, `api`, `browser`, `basicAuth`) and configuration options.

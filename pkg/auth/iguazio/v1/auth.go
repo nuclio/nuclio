@@ -71,9 +71,11 @@ func (a *Auth) GetAuthParameters(request *http.Request, options *authpkg.Options
 }
 
 func (a *Auth) ValidateResponse(response *http.Response) error {
-	// auth failed
-	if response.StatusCode == http.StatusUnauthorized {
+	switch response.StatusCode {
+	case http.StatusUnauthorized:
 		return nuclio.NewErrUnauthorized("Authentication failed")
+	case http.StatusServiceUnavailable:
+		return iguazio.ServiceUnavailableErrorFromResponse(response)
 	}
 
 	// not within range of 200

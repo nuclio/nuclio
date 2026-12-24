@@ -25,12 +25,6 @@ const (
 	// AuthTimeout bounds a single auth-url call on the data path so the sidecar fails
 	// closed quickly instead of inheriting pkg/auth's long (up to 60s) retry window.
 	AuthTimeout = 10 * time.Second
-
-	// defaultRetryAfter is the sleep between auth-url retries when the 503 carries no usable Retry-After.
-	defaultRetryAfter = time.Second
-
-	// maxRetryAfter caps a single sleep so a large Retry-After cannot stall the request.
-	maxRetryAfter = 5 * time.Second
 )
 
 // Authenticator authenticates an incoming request, resolving the target function from the request itself.

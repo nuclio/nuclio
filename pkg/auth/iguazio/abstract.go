@@ -19,6 +19,7 @@ package iguazio
 import (
 	"context"
 	"crypto/tls"
+	stderrors "errors"
 	"net/http"
 	"strings"
 	"time"
@@ -79,7 +80,45 @@ func (a *AbstractAuth) Authenticate(request *http.Request, options *authpkg.Opti
 		}
 	}
 
-	// Construct and send the identity request
+	session, err := a.authenticateWithRetry(request.Context(), request, authParams)
+	if err != nil {
+		return nil, err
+	}
+
+	a.updateCache(authParams, session)
+
+	return session, nil
+}
+
+func (a *AbstractAuth) Middleware(options *authpkg.Options) func(next http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ctx := r.Context()
+			session, err := a.Authenticate(r, options)
+			if err != nil {
+				a.Logger.WarnWithCtx(ctx,
+					"Authentication failed",
+					"err", errors.GetErrorStackString(err, 10))
+
+				// an overloaded identity service says nothing about the credential
+				if authpkg.IsServiceUnavailableError(err) {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			a.Logger.DebugWithCtx(ctx,
+				"Successfully authenticated incoming request",
+				"sessionUsername", session.GetUsername())
+			enrichedCtx := context.WithValue(ctx, authpkg.IguazioContextKey, session)
+			next.ServeHTTP(w, r.WithContext(enrichedCtx))
+		})
+	}
+}
+
+// authenticateOnce sends one identity request and builds the session from its response.
+func (a *AbstractAuth) authenticateOnce(request *http.Request, authParams *AuthParameters) (authpkg.Session, error) {
 	resp, err := a.constructAndSendIdentityRequest(authParams)
 	if err != nil {
 		return nil, errors.Wrap(err, "Failed to construct and send identity request")
@@ -106,29 +145,55 @@ func (a *AbstractAuth) Authenticate(request *http.Request, options *authpkg.Opti
 		return nil, errors.Wrap(err, "Failed to extract session from response")
 	}
 
-	a.updateCache(authParams, session)
-
 	return session, nil
 }
 
-func (a *AbstractAuth) Middleware(options *authpkg.Options) func(next http.Handler) http.Handler {
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			ctx := r.Context()
-			session, err := a.Authenticate(r, options)
+// authenticateWithRetry authenticates, retrying only on 503 ServiceUnavailable errors. Success and any other
+// error (including 401 Unauthorized) are returned as is. The wait before each retry follows the latest
+// Retry-After and ends early when ctx is done; retrying stops once Iguazio.RetryTimeout, counted from the
+// first 503, expires.
+func (a *AbstractAuth) authenticateWithRetry(ctx context.Context,
+	request *http.Request,
+	authParams *AuthParameters) (authpkg.Session, error) {
+	retryTimeoutTimer := time.NewTimer(a.config.Iguazio.RetryTimeout)
+	defer retryTimeoutTimer.Stop()
+
+	// retries is used only for logging and error messages, so it starts at 1 to match the first attempt.
+	for retries := 1; ; retries++ {
+		session, err := a.authenticateOnce(request, authParams)
+
+		var unavailableErr *authpkg.ServiceUnavailableError
+		if !stderrors.As(err, &unavailableErr) {
 			if err != nil {
-				a.Logger.WarnWithCtx(ctx,
-					"Authentication failed",
-					"err", errors.GetErrorStackString(err, 10))
-				w.WriteHeader(http.StatusUnauthorized)
-				return
+				if ctxErr := a.contextError(ctx, retries); ctxErr != nil {
+					return nil, ctxErr
+				}
 			}
-			a.Logger.DebugWithCtx(ctx,
-				"Successfully authenticated incoming request",
-				"sessionUsername", session.GetUsername())
-			enrichedCtx := context.WithValue(ctx, authpkg.IguazioContextKey, session)
-			next.ServeHTTP(w, r.WithContext(enrichedCtx))
-		})
+			return session, err
+		}
+
+		// zero disables retrying
+		if a.config.Iguazio.RetryTimeout <= 0 {
+			return nil, errors.Wrapf(err, "Identity service is still unavailable after %d retries", retries)
+		}
+
+		// wait before retrying, get the retry waiting time from the Retry-After header
+		retryAfter := unavailableErr.GetRetryAfterOrDefault()
+		waitTimer := time.NewTimer(retryAfter)
+		select {
+		case <-ctx.Done():
+			waitTimer.Stop()
+			return nil, a.contextError(ctx, retries)
+		case <-retryTimeoutTimer.C:
+			waitTimer.Stop()
+			return nil, errors.Wrapf(err, "Identity service is still unavailable after %d retries", retries)
+		case <-waitTimer.C:
+			a.Logger.WarnWithCtx(ctx,
+				"Identity service is unavailable, retrying",
+				"retry", retries+1,
+				"retryAfter", retryAfter.String(),
+				"retryTimeout", a.config.Iguazio.RetryTimeout.String())
+		}
 	}
 }
 
@@ -261,6 +326,20 @@ func (a *AbstractAuth) buildIdentityRequest(authParams *AuthParameters) (*http.R
 
 	return req, nil
 }
+
+// contextError maps a finished context to the error the caller acts on: a deadline stays a 503 so the client can
+// tell a slow identity service from bad credentials, a cancellation does not. Nil when ctx is still live.
+func (a *AbstractAuth) contextError(ctx context.Context, retries int) error {
+	switch {
+	case stderrors.Is(ctx.Err(), context.DeadlineExceeded):
+		return errors.Wrapf(&authpkg.ServiceUnavailableError{}, "Timed out waiting for the identity service after %d retries", retries)
+	case ctx.Err() != nil:
+		return errors.Wrap(ctx.Err(), "Request was canceled while waiting for the identity service")
+	}
+	return nil
+}
+
+
 
 type AbstractSession struct {
 	Username string
