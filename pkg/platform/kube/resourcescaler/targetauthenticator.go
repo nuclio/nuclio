@@ -85,8 +85,8 @@ func (t *AuthOnlyAuthenticator) AuthenticateTarget(res http.ResponseWriter,
 // newAuthProxyHTTPClient builds the client used to query the auth-proxy.
 func newAuthProxyHTTPClient() *http.Client {
 	return &http.Client{
-		// sharing the same timeout for the auth-proxy auth-url call
-		Timeout: authproxy.AuthTimeout,
+		// ensure the DLX timeout exceeds the auth-proxy's timeout, including its internal retry attempts.
+		Timeout: 2 * authproxy.AuthTimeout,
 
 		// A 302 from browser-mode authentication is returned to the caller so the browser can follow the sign-in redirect.
 		// It must not be treated as a failure or followed by the DLX, which cannot access the sign-in URL from inside the pod.

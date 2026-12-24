@@ -23,6 +23,7 @@ import (
 	"io"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/nuclio/nuclio/pkg/auth"
 	"github.com/nuclio/nuclio/pkg/common/headers"
@@ -266,6 +267,25 @@ func (suite *AuthTestSuite) TestAuthenticate() {
 			suite.Require().Equal("4", authInfo.GetPassword())
 		})
 	}
+}
+
+func (suite *AuthTestSuite) TestValidateResponseServiceUnavailable() {
+	authInstance := NewAuth(suite.logger, auth.NewConfig(auth.KindIguazio)).(*Auth)
+
+	response := &http.Response{StatusCode: http.StatusServiceUnavailable, Header: http.Header{}}
+	response.Header.Set(headers.RetryAfter, "2")
+
+	err := authInstance.ValidateResponse(response)
+
+	var unavailableErr *auth.ServiceUnavailableError
+	suite.Require().ErrorAs(err, &unavailableErr)
+	suite.Require().NotNil(unavailableErr.RetryAfter)
+	suite.Require().Equal(2*time.Second, *unavailableErr.RetryAfter)
+
+	// any other non-2xx stays a rejection
+	err = authInstance.ValidateResponse(&http.Response{StatusCode: http.StatusInternalServerError, Header: http.Header{}})
+	suite.Require().Error(err)
+	suite.Require().False(auth.IsServiceUnavailableError(err))
 }
 
 func (suite *AuthTestSuite) resolveMockHttpClientHandler(
