@@ -69,6 +69,9 @@ const (
 
 	// maxRetryAfter caps a single wait so a large Retry-After cannot stall the request.
 	maxRetryAfter = 5 * time.Second
+
+	// DefaultRetryTimeout is how long a verification call answered with 503 keeps being retried by default.
+	DefaultRetryTimeout = 10 * time.Second
 )
 
 type SessionContextKey string
@@ -175,9 +178,6 @@ func IsFunctionLevelAuthenticationMode(mode string) bool {
 	return ok
 }
 
-// DefaultIguazioRetryTimeout is how long a verification call answered with 503 keeps being retried by default.
-const DefaultIguazioRetryTimeout = 10 * time.Second
-
 type IguazioConfig struct {
 	Timeout                time.Duration
 	VerificationURL        string
@@ -210,7 +210,7 @@ func NewConfig(kind Kind) *Config {
 			CacheSize:              100,
 			Timeout:                30 * time.Second,
 			CacheExpirationTimeout: 30 * time.Second,
-			RetryTimeout:           DefaultIguazioRetryTimeout,
+			RetryTimeout:           DefaultRetryTimeout,
 			SkipTLSVerification:    skipTLSVerification,
 		}
 	}

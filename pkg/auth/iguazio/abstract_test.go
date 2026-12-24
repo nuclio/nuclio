@@ -252,7 +252,7 @@ func (suite *AbstractAuthTestSuite) TestAuthenticateRetry() {
 			upstreamStatuses:      []int{http.StatusServiceUnavailable, http.StatusOK},
 			retryTimeout:          1500 * time.Millisecond,
 			expectedCalls:         2,
-			expectedMinimumWaited: 1* time.Second,
+			expectedMinimumWaited: 1 * time.Second,
 		},
 		{
 			name:                  "401 is not retried",

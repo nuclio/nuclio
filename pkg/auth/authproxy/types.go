@@ -21,11 +21,9 @@ import (
 	"time"
 )
 
-const (
-	// AuthTimeout bounds a single auth-url call on the data path so the sidecar fails
-	// closed quickly instead of inheriting pkg/auth's long (up to 60s) retry window.
-	AuthTimeout = 10 * time.Second
-)
+// AuthTimeout bounds a single auth-url call on the data path so the sidecar fails
+// closed quickly instead of inheriting pkg/auth's long (up to 60s) retry window.
+const AuthTimeout = 10 * time.Second
 
 // Authenticator authenticates an incoming request, resolving the target function from the request itself.
 type Authenticator interface {
