@@ -265,9 +265,8 @@ func (a *abstractAuthenticator) mapAuthError(ctx context.Context, err error, ret
 // retryAfterOrDefault returns the sleep before the next attempt: the error's Retry-After, or the default
 // when it is missing, capped at maxRetryAfter.
 func retryAfterOrDefault(unavailableErr *auth.ServiceUnavailableError) time.Duration {
-	retryAfter := unavailableErr.RetryAfter
-	if retryAfter <= 0 {
-		retryAfter = defaultRetryAfter
+	if unavailableErr.RetryAfter == nil {
+		return defaultRetryAfter
 	}
-	return min(retryAfter, maxRetryAfter)
+	return min(*unavailableErr.RetryAfter, maxRetryAfter)
 }

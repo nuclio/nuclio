@@ -293,6 +293,40 @@ func (suite *AuthTestSuite) TestAuthenticateIguazioCaching() {
 	}
 }
 
+func (suite *AuthTestSuite) TestAuthUnavailableErrorFromResponse() {
+	noDelay := time.Duration(0)
+	threeSecondDelay := 3 * time.Second
+
+	for _, testCase := range []struct {
+		name               string
+		retryAfterHeader   string
+		setHeader          bool
+		expectedRetryAfter *time.Duration
+	}{
+		{name: "missing header", expectedRetryAfter: nil},
+		{name: "seconds", setHeader: true, retryAfterHeader: "3", expectedRetryAfter: &threeSecondDelay},
+		{name: "zero is an immediate retry", setHeader: true, retryAfterHeader: "0", expectedRetryAfter: &noDelay},
+		{name: "surrounding whitespace", setHeader: true, retryAfterHeader: " 3 ", expectedRetryAfter: &threeSecondDelay},
+		{name: "negative", setHeader: true, retryAfterHeader: "-1", expectedRetryAfter: nil},
+		{name: "http date form is not supported", setHeader: true, retryAfterHeader: "Wed, 21 Oct 2026 07:28:00 GMT", expectedRetryAfter: nil},
+		{name: "not a number", setHeader: true, retryAfterHeader: "soon", expectedRetryAfter: nil},
+		{name: "empty", setHeader: true, retryAfterHeader: "", expectedRetryAfter: nil},
+	} {
+		suite.Run(testCase.name, func() {
+			response := &http.Response{StatusCode: http.StatusServiceUnavailable, Header: http.Header{}}
+			if testCase.setHeader {
+				response.Header.Set(headers.RetryAfter, testCase.retryAfterHeader)
+			}
+
+			err := (&Auth{}).authUnavailableErrorFromResponse(response)
+
+			var unavailableErr *authpkg.ServiceUnavailableError
+			suite.Require().ErrorAs(err, &unavailableErr)
+			suite.Require().Equal(testCase.expectedRetryAfter, unavailableErr.RetryAfter)
+		})
+	}
+}
+
 func (suite *AuthTestSuite) newAuthWithMockHTTPClient(authConfig *authpkg.Config, mockHttpClient *http.Client) *Auth {
 	authInstance := NewAuth(suite.logger, authConfig)
 	authInstanceIGZ := authInstance.(*Auth)

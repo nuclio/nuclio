@@ -226,8 +226,9 @@ type Auth interface {
 // answering whether the credential is valid, so the caller can retry rather than reject.
 type ServiceUnavailableError struct {
 
-	// RetryAfter is the delay from the Retry-After header; zero when it is missing or unparsable.
-	RetryAfter time.Duration
+	// RetryAfter is the delay from the Retry-After header; nil when it is missing or unparsable,
+	// since a zero delay is valid and means retry immediately.
+	RetryAfter *time.Duration
 }
 
 func (e *ServiceUnavailableError) Error() string {

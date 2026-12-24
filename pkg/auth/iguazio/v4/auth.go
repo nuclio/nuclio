@@ -85,7 +85,7 @@ func (a *Auth) ValidateResponse(response *http.Response) error {
 	case http.StatusAccepted, http.StatusOK:
 		return nil
 	case http.StatusServiceUnavailable:
-		return &authpkg.ServiceUnavailableError{RetryAfter: parseRetryAfter(response.Header.Get("Retry-After"))}
+		return a.authUnavailableErrorFromResponse(response)
 	default:
 		return nuclio.NewErrInternalServerError(fmt.Sprintf("Unexpected response from identity endpoint: %d", response.StatusCode))
 	}
@@ -108,11 +108,18 @@ func (a *Auth) BuildSessionFromResponse(response *http.Response, authParams *igu
 	return NewSession(resp.Metadata.Username, resp.Metadata.ID, groupIDs, authParams.GetAuthorizationHeader()), nil
 }
 
-// parseRetryAfter reads a Retry-After header in delay-seconds form; zero when it is missing or unparsable.
-func parseRetryAfter(parseRetryHeaderValue string) time.Duration {
-	seconds, err := strconv.Atoi(strings.TrimSpace(parseRetryHeaderValue))
-	if err != nil || seconds <= 0 {
-		return 0
+// authUnavailableErrorFromResponse creates a ServiceUnavailableError from the response, extracting the Retry-After header if present.
+func (a *Auth) authUnavailableErrorFromResponse(response *http.Response) error {
+	unavailableErr := &authpkg.ServiceUnavailableError{}
+
+	headerValue := strings.TrimSpace(response.Header.Get(headers.RetryAfter))
+	if headerValue == "" {
+		return unavailableErr
 	}
-	return time.Duration(seconds) * time.Second
+
+	if seconds, err := strconv.Atoi(headerValue); err == nil && seconds >= 0 {
+		retryAfter := time.Duration(seconds) * time.Second
+		unavailableErr.RetryAfter = &retryAfter
+	}
+	return unavailableErr
 }

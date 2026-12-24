@@ -108,6 +108,9 @@ const (
 	// Iguazio context headers
 	IguazioContext       = "x-igz-ctx"
 	IguazioContextLegacy = "igz-ctx"
+
+	// RetryAfter tells the caller how long to wait before retrying, sent with a 503
+	RetryAfter = "Retry-After"
 )
 
 func IsNuclioHeader(headerName string) bool {

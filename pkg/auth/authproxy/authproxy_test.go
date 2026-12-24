@@ -254,7 +254,7 @@ func (suite *AuthProxyTestSuite) TestUpstreamOverloadDoesNotRejectValidToken() {
 				if inFlight.Add(1) > testCase.capacity {
 					inFlight.Add(-1)
 					shed.Add(1)
-					responseWriter.Header().Set("Retry-After", "1")
+					responseWriter.Header().Set(headers.RetryAfter, "1")
 					responseWriter.WriteHeader(http.StatusServiceUnavailable)
 					return
 				}
@@ -409,7 +409,7 @@ func (suite *AuthProxyTestSuite) TestAuthURLRetry() {
 				index := min(int(calls.Add(1))-1, len(testCase.upstreamStatuses)-1)
 				status := testCase.upstreamStatuses[index]
 				if status == http.StatusServiceUnavailable && testCase.retryAfterHeader != "" {
-					responseWriter.Header().Set("Retry-After", testCase.retryAfterHeader)
+					responseWriter.Header().Set(headers.RetryAfter, testCase.retryAfterHeader)
 				}
 				responseWriter.WriteHeader(status)
 				if status == http.StatusOK {
