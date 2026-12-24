@@ -81,6 +81,8 @@ func (a *Auth) ValidateResponse(response *http.Response) error {
 		return nuclio.NewErrUnauthorized("Invalid credentials")
 	case http.StatusAccepted, http.StatusOK:
 		return nil
+	case http.StatusServiceUnavailable:
+		return iguazio.ServiceUnavailableErrorFromResponse(response)
 	default:
 		return nuclio.NewErrInternalServerError(fmt.Sprintf("Unexpected response from identity endpoint: %d", response.StatusCode))
 	}
