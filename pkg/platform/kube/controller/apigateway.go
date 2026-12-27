@@ -59,7 +59,7 @@ func newAPIGatewayOperator(ctx context.Context,
 	newAPIGatewayOperator.operator, err = operator.NewMultiWorker(ctx,
 		loggerInstance,
 		numWorkers,
-		newAPIGatewayOperator.getListWatcher(ctx, controller.namespace),
+		newAPIGatewayOperator.getListWatcher(controller.namespace),
 		&nuclioio.NuclioAPIGateway{},
 		resyncInterval,
 		newAPIGatewayOperator)
@@ -153,12 +153,12 @@ func (ago *apiGatewayOperator) Delete(ctx context.Context, namespace string, nam
 	return nil
 }
 
-func (ago *apiGatewayOperator) getListWatcher(ctx context.Context, namespace string) cache.ListerWatcher {
+func (ago *apiGatewayOperator) getListWatcher(namespace string) cache.ListerWatcher {
 	return &cache.ListWatch{
-		ListFunc: func(options metav1.ListOptions) (runtime.Object, error) {
+		ListWithContextFunc: func(ctx context.Context, options metav1.ListOptions) (runtime.Object, error) {
 			return ago.controller.nuclioClientSet.NuclioV1beta1().NuclioAPIGateways(namespace).List(ctx, options)
 		},
-		WatchFunc: func(options metav1.ListOptions) (watch.Interface, error) {
+		WatchFuncWithContext: func(ctx context.Context, options metav1.ListOptions) (watch.Interface, error) {
 			return ago.controller.nuclioClientSet.NuclioV1beta1().NuclioAPIGateways(namespace).Watch(ctx, options)
 		},
 	}

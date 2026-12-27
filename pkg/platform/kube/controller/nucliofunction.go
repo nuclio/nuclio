@@ -75,7 +75,7 @@ func newFunctionOperator(ctx context.Context,
 	newFunctionOperator.operator, err = operator.NewMultiWorker(ctx,
 		loggerInstance,
 		numWorkers,
-		newFunctionOperator.getListWatcher(ctx, controller.namespace),
+		newFunctionOperator.getListWatcher(controller.namespace),
 		&nuclioio.NuclioFunction{},
 		resyncInterval,
 		newFunctionOperator)
@@ -328,7 +328,7 @@ func (fo *functionOperator) CreateOrUpdate(ctx context.Context, object runtime.O
 			EnrichedImagePullSecrets: function.Status.EnrichedImagePullSecrets,
 		}
 
-		if err := fo.populateFunctionInvocationStatus(function, functionStatus, resources); err != nil {
+		if err := fo.populateFunctionInvocationStatus(functionStatus, resources); err != nil {
 			return errors.Wrap(err, "Failed to populate function invocation status")
 		}
 
@@ -525,7 +525,7 @@ func (fo *functionOperator) setFunctionError(
 	// if function is unhealthy, it might be invokable, and
 	// it can become ready, so enrich invocation status
 	if functionErrorState == functionconfig.FunctionStateUnhealthy && resources != nil {
-		if err := fo.populateFunctionInvocationStatus(function, functionStatus, resources); err != nil {
+		if err := fo.populateFunctionInvocationStatus(functionStatus, resources); err != nil {
 			return errors.Wrap(err, "Failed to populate function invocation status")
 		}
 	}
@@ -556,12 +556,12 @@ func (fo *functionOperator) setFunctionStatus(ctx context.Context,
 	return err
 }
 
-func (fo *functionOperator) getListWatcher(ctx context.Context, namespace string) cache.ListerWatcher {
+func (fo *functionOperator) getListWatcher(namespace string) cache.ListerWatcher {
 	return &cache.ListWatch{
-		ListFunc: func(options metav1.ListOptions) (runtime.Object, error) {
+		ListWithContextFunc: func(ctx context.Context, options metav1.ListOptions) (runtime.Object, error) {
 			return fo.controller.nuclioClientSet.NuclioV1beta1().NuclioFunctions(namespace).List(ctx, options)
 		},
-		WatchFunc: func(options metav1.ListOptions) (watch.Interface, error) {
+		WatchFuncWithContext: func(ctx context.Context, options metav1.ListOptions) (watch.Interface, error) {
 			return fo.controller.nuclioClientSet.NuclioV1beta1().NuclioFunctions(namespace).Watch(ctx, options)
 		},
 	}
@@ -586,8 +586,7 @@ func (fo *functionOperator) getFunctionHTTPPort(functionResources functionres.Re
 	return httpPort, nil
 }
 
-func (fo *functionOperator) populateFunctionInvocationStatus(function *nuclioio.NuclioFunction,
-	functionStatus *functionconfig.Status,
+func (fo *functionOperator) populateFunctionInvocationStatus(functionStatus *functionconfig.Status,
 	functionResources functionres.Resources) error {
 
 	// get function http port
