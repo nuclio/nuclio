@@ -333,13 +333,13 @@ func (suite *TargetAuthenticatorTestSuite) newAuthOnlyAuthenticator(authURLCallC
 		}))
 
 	return &AuthOnlyAuthenticator{
-		logger:       suite.logger,
-		authProxyURL: authProxyServer.URL,
-		httpClient:   newAuthProxyHTTPClient(),
-	}, func() {
-		authProxyServer.Close()
-		authURLServer.Close()
-	}
+			logger:       suite.logger,
+			authProxyURL: authProxyServer.URL,
+			httpClient:   newAuthProxyHTTPClient(),
+		}, func() {
+			authProxyServer.Close()
+			authURLServer.Close()
+		}
 }
 
 // callerRequest builds the request as it reaches the DLX from the ingress: the caller's host and path
