@@ -227,7 +227,7 @@ func (a *abstractAuthenticator) applyIdentityHeaders(request *http.Request, sess
 // buildSigninRedirect returns the sign-in URL with the original request URL attached as the rd query param.
 // The URL is parsed once at construction time; here we clone it to avoid mutating the cached value.
 func (a *abstractAuthenticator) buildSigninRedirect(request *http.Request) string {
-	cloned := *a.signinURL
+	cloned := a.signinURL.Clone()
 	query := cloned.Query()
 	query.Set("rd", originalURL(request))
 	cloned.RawQuery = query.Encode()
