@@ -137,12 +137,19 @@ func (a *abstractAuthenticator) callAuthURL(responseWriter http.ResponseWriter, 
 	ctx, cancel := context.WithTimeout(request.Context(), AuthTimeout)
 	defer cancel()
 
+	// Retrying here keeps the sleeps inside AuthTimeout and leaves the shared pkg/auth callers untouched.
 	session, err := a.auth.Authenticate(request.WithContext(ctx), &auth.Options{})
 	if err != nil {
 		a.logger.WarnWithCtx(ctx,
 			"Authentication failed, rejecting request",
 			"browser", browser,
 			"err", err.Error())
+
+		// An overloaded auth-url says nothing about the credential, so it is neither a 401 nor a sign-in redirect.
+		if auth.IsServiceUnavailableError(err) {
+			a.rejectUnavailable(responseWriter)
+			return false
+		}
 		a.reject(responseWriter, request, browser)
 		return false
 	}
@@ -206,6 +213,11 @@ func (a *abstractAuthenticator) reject(responseWriter http.ResponseWriter, reque
 		return
 	}
 	http.Error(responseWriter, http.StatusText(http.StatusUnauthorized), http.StatusUnauthorized)
+}
+
+// rejectUnavailable answers 503 so the caller can tell overload from bad credentials.
+func (a *abstractAuthenticator) rejectUnavailable(responseWriter http.ResponseWriter) {
+	http.Error(responseWriter, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
 }
 
 // applyIdentityHeaders forwards the authenticated identity to the upstream on the request headers.
