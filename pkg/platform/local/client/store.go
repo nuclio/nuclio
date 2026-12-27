@@ -37,6 +37,7 @@ import (
 	"github.com/nuclio/errors"
 	"github.com/nuclio/logger"
 	"github.com/nuclio/nuclio-sdk-go"
+	"k8s.io/apimachinery/pkg/api/validate/content"
 	"k8s.io/apimachinery/pkg/util/validation"
 )
 
@@ -372,7 +373,7 @@ func (s *Store) getResources(resourceDir string,
 	// unset/default case (never attacker-supplied — the headers only inject a non-empty value),
 	// so it is left to the existing default-namespace handling.
 	if resourceNamespace != "" {
-		if errorMessages := validation.IsQualifiedName(resourceNamespace); len(errorMessages) != 0 {
+		if errorMessages := content.IsLabelKey(resourceNamespace); len(errorMessages) != 0 {
 			return nuclio.NewErrBadRequest("Namespace doesn't conform to k8s naming convention. Errors: " +
 				strings.Join(errorMessages, ", "))
 		}

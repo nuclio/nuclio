@@ -38,7 +38,7 @@ import (
 	"github.com/nuclio/errors"
 	"github.com/nuclio/nuclio-sdk-go"
 	"github.com/nuclio/opa-client"
-	"k8s.io/apimachinery/pkg/util/validation"
+	validation "k8s.io/apimachinery/pkg/api/validate/content"
 )
 
 type functionResource struct {
@@ -175,7 +175,7 @@ func (fr *functionResource) Create(request *http.Request) (id string, attributes
 }
 
 // Update and deploy a function
-func (fr *functionResource) Update(request *http.Request, id string) (attributes restful.Attributes, responseErr error) {
+func (fr *functionResource) Update(request *http.Request, _ string) (attributes restful.Attributes, responseErr error) {
 	functionInfo, responseErr := fr.getFunctionInfoFromRequest(request)
 	if responseErr != nil {
 		return
@@ -803,7 +803,7 @@ func (fr *functionResource) resolveGetFunctionOptionsFromRequest(request *http.R
 			return nil, nuclio.NewErrBadRequest(fmt.Sprintf("Issuer name filter requires a project name header: %s",
 				headers.ProjectName))
 		}
-		if errs := validation.IsValidLabelValue(issuerName); len(errs) > 0 {
+		if errs := validation.IsLabelValue(issuerName); len(errs) > 0 {
 			return nil, nuclio.NewErrBadRequest(fmt.Sprintf("Invalid issuer name '%s': %s",
 				issuerName,
 				strings.Join(errs, ", ")))
@@ -854,7 +854,7 @@ func (fr *functionResource) processFunctionInfo(functionInfoInstance *functionIn
 	}
 
 	// validate function name is according to k8s convention
-	errorMessages := validation.IsQualifiedName(functionInfoInstance.Meta.Name)
+	errorMessages := validation.IsLabelKey(functionInfoInstance.Meta.Name)
 	if len(errorMessages) != 0 {
 		joinedErrorMessage := strings.Join(errorMessages, ", ")
 		return nil, nuclio.NewErrBadRequest("Function name doesn't conform to k8s naming convention. Errors: " +
@@ -984,7 +984,7 @@ func (fr *functionResource) getCreationStateUpdatedTimeout(request *http.Request
 }
 
 func (fr *functionResource) validateFunctionName(functionName string) error {
-	if errorMessages := validation.IsQualifiedName(functionName); len(errorMessages) != 0 {
+	if errorMessages := validation.IsLabelKey(functionName); len(errorMessages) != 0 {
 		return nuclio.NewErrBadRequest("Function name doesn't conform to k8s naming convention. Errors: " +
 			strings.Join(errorMessages, ", "))
 	}

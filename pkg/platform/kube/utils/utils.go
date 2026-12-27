@@ -28,9 +28,9 @@ import (
 	"github.com/nuclio/nuclio-sdk-go"
 	"k8s.io/api/core/v1"
 	kubeapierrors "k8s.io/apimachinery/pkg/api/errors"
+	validation "k8s.io/apimachinery/pkg/api/validate/content"
 	apivalidation "k8s.io/apimachinery/pkg/api/validation"
 	"k8s.io/apimachinery/pkg/labels"
-	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
 
@@ -40,7 +40,7 @@ func ValidateLabels(labels map[string]string) error {
 		return nil
 	}
 	for labelKey, labelValue := range labels {
-		if errs := validation.IsValidLabelValue(labelValue); len(errs) > 0 {
+		if errs := validation.IsLabelValue(labelValue); len(errs) > 0 {
 			errs = append([]string{fmt.Sprintf("Invalid value: %s", labelValue)}, errs...)
 			return nuclio.NewErrBadRequest(strings.Join(errs, ", "))
 		}
@@ -48,7 +48,7 @@ func ValidateLabels(labels map[string]string) error {
 		// Valid label keys have two segments: an optional prefix and name, separated by a slash (/).
 		// The name segment is required and must conform to the rules of a valid label value.
 		// The prefix is optional. If specified, the prefix must be a DNS subdomain.
-		if errs := validation.IsQualifiedName(labelKey); len(errs) > 0 {
+		if errs := validation.IsLabelKey(labelKey); len(errs) > 0 {
 			errs = append([]string{fmt.Sprintf("Invalid key: %s", labelKey)}, errs...)
 			return nuclio.NewErrBadRequest(strings.Join(errs, ", "))
 		}
@@ -91,7 +91,7 @@ func FilterInvalidLabels(labels map[string]string) map[string]string {
 	//   regex used for validation is '(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])?')
 	filteredLabels := map[string]string{}
 	for key, value := range labels {
-		if len(validation.IsQualifiedName(key)) != 0 || len(validation.IsValidLabelValue(value)) != 0 {
+		if len(validation.IsLabelKey(key)) != 0 || len(validation.IsLabelValue(value)) != 0 {
 			continue
 		}
 		filteredLabels[key] = value

@@ -58,6 +58,7 @@ import (
 	"k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/validate/content"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/cache"
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -2082,7 +2083,7 @@ func (p *Platform) validateAPIGatewayMeta(platformAPIGatewayMeta *platform.APIGa
 	}
 
 	// validate api gateway name is according to k8s convention
-	errorMessages := validation.IsQualifiedName(platformAPIGatewayMeta.Name)
+	errorMessages := content.IsLabelKey(platformAPIGatewayMeta.Name)
 	if len(errorMessages) != 0 {
 		joinedErrorMessage := strings.Join(errorMessages, ", ")
 		return nuclio.NewErrBadRequest(fmt.Sprintf(

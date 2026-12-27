@@ -23,7 +23,7 @@ import (
 
 	"github.com/mitchellh/mapstructure"
 	"github.com/nuclio/errors"
-	"k8s.io/apimachinery/pkg/util/validation"
+	validation "k8s.io/apimachinery/pkg/api/validate/content"
 	"sigs.k8s.io/yaml"
 )
 
@@ -62,7 +62,7 @@ func newDependency(raw string) (*dependency, error) {
 		{"name", newDependency.Name},
 		{"version", newDependency.Version},
 	} {
-		if errs := validation.IsValidLabelValue(component.value); len(errs) > 0 {
+		if errs := validation.IsLabelValue(component.value); len(errs) > 0 {
 			return nil, errors.Errorf(
 				"Invalid dependency component, must be a valid label value: field=%s value=%q errors=%s",
 				component.field, component.value, strings.Join(errs, "; "))

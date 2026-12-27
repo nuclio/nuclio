@@ -38,9 +38,9 @@ import (
 	"github.com/v3io/scaler/pkg/scalertypes"
 	"k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	validation "k8s.io/apimachinery/pkg/api/validate/content"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/tools/cache"
 )
@@ -116,7 +116,7 @@ func (fo *functionOperator) CreateOrUpdate(ctx context.Context, object runtime.O
 		})
 
 	// validate function name is according to k8s convention
-	errorMessages := validation.IsQualifiedName(function.Name)
+	errorMessages := validation.IsLabelKey(function.Name)
 	if len(errorMessages) != 0 {
 		joinedErrorMessage := strings.Join(errorMessages, ", ")
 		return errors.New("Function name doesn't conform to k8s naming convention. Errors: " + joinedErrorMessage)
