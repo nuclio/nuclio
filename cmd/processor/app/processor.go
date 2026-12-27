@@ -678,11 +678,8 @@ func (p *Processor) terminateAllTriggers(signal os.Signal) {
 
 	wg := &sync.WaitGroup{}
 	for _, triggerInstance := range p.triggers {
-		wg.Add(1)
-
 		// drains all workers in trigger (for each trigger in parallel)
-		go func(triggerInstance trigger.Trigger, wg *sync.WaitGroup) {
-			defer wg.Done()
+		wg.Go(func() {
 
 			// invoke termination callbacks for all workers
 			if err := triggerInstance.SignalWorkersToTerminate(); err != nil {
@@ -701,7 +698,7 @@ func (p *Processor) terminateAllTriggers(signal os.Signal) {
 					"err", err.Error())
 			}
 
-		}(triggerInstance, wg)
+		})
 	}
 	wg.Wait()
 	p.logger.Info("All triggers are terminated")

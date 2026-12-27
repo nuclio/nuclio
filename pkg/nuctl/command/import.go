@@ -145,10 +145,10 @@ func (i *importCommandeer) importFunctions(ctx context.Context,
 		"functions", functionConfigs)
 	wg := sync.WaitGroup{}
 	var sem = semaphore.NewWeighted(int64(i.rootCommandeer.concurrency))
-	for _, functionConfig := range functionConfigs {
-		wg.Add(1)
+	for _, function := range functionConfigs {
 		_ = sem.Acquire(ctx, 1)
-		go func(function *functionconfig.Config) {
+		wg.Go(func() {
+			defer sem.Release(1)
 			i.rootCommandeer.loggerInstance.DebugWithCtx(ctx,
 				"Importing function",
 				"function", function.Meta.Name,
@@ -168,9 +168,7 @@ func (i *importCommandeer) importFunctions(ctx context.Context,
 					"function", function.Meta.Name,
 					"project", project.Meta.Name)
 			}
-			sem.Release(1)
-			wg.Done()
-		}(functionConfig)
+		})
 	}
 	wg.Wait()
 

@@ -46,10 +46,8 @@ func main() {
 
 	// iterate over the total number of requests and spawn goroutines to send requests concurrently
 	for i := 0; i < *totalRequests; i++ {
-		wg.Add(1)
 		sem <- struct{}{} // acquire semaphore slot
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			defer func() { <-sem }() // release semaphore slot
 
 			start := time.Now()
@@ -62,7 +60,7 @@ func main() {
 
 			elapsed := time.Since(start)
 			results <- elapsed
-		}()
+		})
 	}
 
 	// wait for all goroutines to complete
