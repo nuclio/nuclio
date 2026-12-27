@@ -33,6 +33,7 @@ import (
 	"github.com/nuclio/logger"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/validation"
 )
 
 // authOnlyAuthenticator serves the DLX (authOnly) topology: a single sidecar guards every scaled-to-zero
@@ -81,15 +82,32 @@ func NewAuthOnlyAuthenticator(parentLogger logger.Logger,
 
 // Authenticate resolves the target function from the request header, then authenticates against it.
 func (a *authOnlyAuthenticator) Authenticate(responseWriter http.ResponseWriter, request *http.Request) bool {
+	functionName, valid := a.getTargetFunctionName(responseWriter, request)
+	if !valid {
+		return false
+	}
+	return a.authenticateTarget(responseWriter, request, functionName)
+}
+
+// getTargetFunctionName reads the target function name from the request header. When it is missing or invalid,
+// it writes the rejection response itself and returns false.
+func (a *authOnlyAuthenticator) getTargetFunctionName(responseWriter http.ResponseWriter, request *http.Request) (string, bool) {
 	functionName := request.Header.Get(headers.TargetFunctionName)
 	if functionName == "" {
 
 		// can't determine the target -> fail closed
 		a.logger.Warn("Target function name header is missing, failing closed")
 		http.Error(responseWriter, "Forbidden", http.StatusForbidden)
-		return false
+		return "", false
 	}
-	return a.authenticateTarget(responseWriter, request, functionName)
+
+	// the name comes from a request header, so it must be a valid function name before it is used or logged
+	if errs := validation.IsDNS1123Label(functionName); len(errs) > 0 {
+		a.logger.WarnWithCtx(request.Context(), "Target function name header is invalid, failing closed")
+		http.Error(responseWriter, "Forbidden", http.StatusForbidden)
+		return "", false
+	}
+	return functionName, true
 }
 
 // authenticateTarget authenticates the request against the named target function, resolving its

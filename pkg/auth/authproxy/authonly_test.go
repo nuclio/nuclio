@@ -240,6 +240,31 @@ func (suite *AuthOnlyTestSuite) TestGetAuthSpecFunctionNotFound() {
 	suite.Require().Equal(0, stub.callCount)
 }
 
+// TestInvalidTargetFunctionNameRejected verifies that a target function name that is not a valid function
+// name, such as one with a line break, is rejected before the function is looked up.
+func (suite *AuthOnlyTestSuite) TestInvalidTargetFunctionNameRejected() {
+	stub := suite.newTestAuthURLStub()
+	defer stub.close()
+
+	kubeClientSet := kubeclient.NewClientWithRetryFromClient(k8sfake.NewClientset())
+	nuclioClientSet := nuclioiofake.NewSimpleClientset()
+	authenticator, err := NewAuthOnlyAuthenticator(suite.logger, stub.server.URL, "", auth.KindIguazioV4, nuclioClientSet, kubeClientSet, testNamespace, testIssuerConfigMapPrefix, nil)
+	suite.Require().NoError(err)
+
+	for _, functionName := range []string{
+		testFunctionName + "\n" + `{"level":"info","message":"Authentication succeeded","functionName":"admin-function"}`,
+		testFunctionName + "\r\n" + `{"level":"error","message":"Forged log entry"}`,
+	} {
+		request := suite.authenticatedRequest(validToken)
+		request.Header.Set(headers.TargetFunctionName, functionName)
+		recorder := httptest.NewRecorder()
+		suite.Require().False(authenticator.Authenticate(recorder, request), "Function name: %q", functionName)
+		suite.Require().Equal(http.StatusForbidden, recorder.Code)
+		suite.Require().Equal(0, stub.callCount)
+		suite.Require().Empty(nuclioClientSet.Actions(), "Function name: %q", functionName)
+	}
+}
+
 // TestGetAuthSpecProjectName verifies that getAuthSpec returns the project name of an external-mode function
 // from its project label, fails closed when the label is missing, and leaves other modes without a project name.
 func (suite *AuthOnlyTestSuite) TestGetAuthSpecProjectName() {
