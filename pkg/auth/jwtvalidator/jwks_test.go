@@ -46,6 +46,7 @@ import (
 	nucliozap "github.com/nuclio/zap"
 	"github.com/stretchr/testify/suite"
 	"golang.org/x/sync/semaphore"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 const (
@@ -797,6 +798,7 @@ func (suite *JWKSDownloaderTestSuite) TestStoringKeysRemovesExpiredKeysOfOtherIs
 	suite.downloader.keys.entries[cacheKeyFor(retiredIssuer, "retired")] = &keyEntry{
 		key:          &Key{PublicKey: &suite.rsaKey.PublicKey},
 		downloadedAt: time.Now().Add(-2 * suite.downloader.keyTTL),
+		ttl:          suite.downloader.keyTTL,
 	}
 	suite.downloader.storeKeys(freshIssuer, map[string]*Key{"fresh": {PublicKey: &suite.rsaKey.PublicKey}})
 
@@ -806,6 +808,21 @@ func (suite *JWKSDownloaderTestSuite) TestStoringKeysRemovesExpiredKeysOfOtherIs
 	suite.Require().False(found)
 	suite.Require().NotNil(suite.downloader.cachedKey(freshIssuer, "fresh"))
 	suite.Require().NotNil(suite.downloader.cachedKey(suite.issuerWithURL, "current"))
+}
+
+func (suite *JWKSDownloaderTestSuite) TestStoringKeysKeepsKeysOfOtherIssuerWithLongerTTL() {
+	longTTLIssuer := &configReloader.Config{
+		IssuerURL:    "https://long-ttl-issuer.example.com",
+		JwksURL:      "https://long-ttl-issuer.example.com/jwks",
+		JwksCacheTTL: metav1.Duration{Duration: 10 * suite.downloader.keyTTL},
+	}
+	suite.downloader.storeKeys(longTTLIssuer, map[string]*Key{"long": {PublicKey: &suite.rsaKey.PublicKey}})
+
+	// older than the platform TTL, but within the issuer's own
+	suite.ageCachedKeys(2 * suite.downloader.keyTTL)
+	suite.downloader.storeKeys(suite.issuerWithURL, map[string]*Key{"current": {PublicKey: &suite.rsaKey.PublicKey}})
+
+	suite.Require().NotNil(suite.downloader.cachedKey(longTTLIssuer, "long"))
 }
 
 func (suite *JWKSDownloaderTestSuite) TestFlushKeysRemovesCachedKeysButNotRejectedKeyIds() {

@@ -186,11 +186,7 @@ func (d *JWKSDownloader) cachedKey(issuer *configReloader.Config, kid string) *K
 		return nil
 	}
 
-	ttl := issuer.JwksCacheTTL.Duration
-	if ttl <= 0 {
-		ttl = d.keyTTL
-	}
-	if time.Since(entry.downloadedAt) >= ttl {
+	if time.Since(entry.downloadedAt) >= d.getTTL(issuer) {
 		// only this entry: a download may have replaced it with a fresh one in the meantime
 		d.keys.Lock()
 		if d.keys.entries[cacheKey] == entry {
@@ -207,18 +203,27 @@ func (d *JWKSDownloader) cachedKey(issuer *configReloader.Config, kid string) *K
 // so keys of removed key sources don't accumulate.
 func (d *JWKSDownloader) storeKeys(issuer *configReloader.Config, keys map[string]*Key) {
 	downloadedAt := time.Now()
+	ttl := d.getTTL(issuer)
 	prefix := cacheKeyFor(issuer, "")
 
 	d.keys.Lock()
 	defer d.keys.Unlock()
 	for cacheKey, entry := range d.keys.entries {
-		if strings.HasPrefix(cacheKey, prefix) || downloadedAt.Sub(entry.downloadedAt) >= d.keyTTL {
+		if strings.HasPrefix(cacheKey, prefix) || downloadedAt.Sub(entry.downloadedAt) >= entry.ttl {
 			delete(d.keys.entries, cacheKey)
 		}
 	}
 	for kid, key := range keys {
-		d.keys.entries[cacheKeyFor(issuer, kid)] = &keyEntry{key: key, downloadedAt: downloadedAt}
+		d.keys.entries[cacheKeyFor(issuer, kid)] = &keyEntry{key: key, downloadedAt: downloadedAt, ttl: ttl}
 	}
+}
+
+// getTTL returns how long the issuer's keys stay cached: its own TTL, or the platform default when it has none.
+func (d *JWKSDownloader) getTTL(issuer *configReloader.Config) time.Duration {
+	if issuer.JwksCacheTTL.Duration > 0 {
+		return issuer.JwksCacheTTL.Duration
+	}
+	return d.keyTTL
 }
 
 // isRejectedKid reports whether the key ID is rejected, and removes its entry when it has expired.
