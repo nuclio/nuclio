@@ -135,8 +135,9 @@ func (v *Validator) flushKeysOnIssuerChange(ctx context.Context, issuer *configR
 		return
 	}
 
-	// no previous entry means this is the first request after the start, when the cache is empty anyway
-	if previous != nil && previous.JwksURL != issuer.JwksURL {
+	// no previous entry means this is the first request after the start, when the cache is empty anyway; another
+	// issuer's entry is not a change, since the keys are cached per issuer
+	if previous != nil && previous.IssuerURL == issuer.IssuerURL && previous.JwksURL != issuer.JwksURL {
 		v.logger.InfoWithCtx(ctx, "Key set URL changed, flushing cached keys", "jwksURL", issuer.JwksURL)
 		v.keyProvider.FlushKeys()
 	}

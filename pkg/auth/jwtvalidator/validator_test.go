@@ -287,6 +287,17 @@ func (suite *ValidatorTestSuite) TestKeysAreFlushedWhenKeySetLocationChanges() {
 	suite.Require().Equal(1, suite.provider.flushCount)
 }
 
+func (suite *ValidatorTestSuite) TestKeysAreNotFlushedWhenRequestsAlternateBetweenIssuers() {
+	otherIssuer := &configReloader.Config{IssuerURL: "https://other-idp.example.com", JwksURL: "https://other-idp.example.com/certs"}
+
+	for range 3 {
+		for _, issuer := range []*configReloader.Config{suite.issuer, otherIssuer} {
+			_, _ = suite.validator.Validate(context.Background(), "", issuer)
+		}
+	}
+	suite.Require().Equal(0, suite.provider.flushCount)
+}
+
 func (suite *ValidatorTestSuite) TestAudience() {
 	for _, testCase := range []struct {
 		name      string

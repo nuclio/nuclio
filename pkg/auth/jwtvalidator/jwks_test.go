@@ -46,6 +46,7 @@ import (
 	nucliozap "github.com/nuclio/zap"
 	"github.com/stretchr/testify/suite"
 	"golang.org/x/sync/semaphore"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 const (
@@ -701,7 +702,7 @@ func (suite *JWKSDownloaderTestSuite) TestUnknownKeyIdsDoNotEvictGoodKeys() {
 
 func (suite *JWKSDownloaderTestSuite) TestKnownKeyIsNotBlockedByRunningDownload() {
 	provider := suite.useFakeIdentityProvider()
-	suite.downloader.keys.entries["rsa-key"] = &keyEntry{
+	suite.downloader.keys.entries[cacheKeyFor(suite.issuerWithURL, "rsa-key")] = &keyEntry{
 		key:          &Key{PublicKey: &suite.rsaKey.PublicKey},
 		downloadedAt: time.Now(),
 	}
@@ -724,7 +725,7 @@ func (suite *JWKSDownloaderTestSuite) TestKnownKeyIsNotBlockedByRunningDownload(
 func (suite *JWKSDownloaderTestSuite) TestFailedDownloadKeepsCachedKeysAndDoesNotMarkKeyIdAsBad() {
 	provider := suite.useFakeIdentityProvider(suite.webKey("weak", &suite.weakRSAKey.PublicKey, nil))
 	close(provider.releaseKeySet)
-	suite.downloader.keys.entries["cached"] = &keyEntry{
+	suite.downloader.keys.entries[cacheKeyFor(suite.issuerWithURL, "cached")] = &keyEntry{
 		key:          &Key{PublicKey: &suite.rsaKey.PublicKey},
 		downloadedAt: time.Now(),
 	}
@@ -744,7 +745,7 @@ func (suite *JWKSDownloaderTestSuite) TestFailedDownloadKeepsCachedKeysAndDoesNo
 func (suite *JWKSDownloaderTestSuite) TestKeysTheIdentityProviderDroppedAreRemoved() {
 	provider := suite.useFakeIdentityProvider()
 	close(provider.releaseKeySet)
-	suite.downloader.keys.entries["dropped"] = &keyEntry{
+	suite.downloader.keys.entries[cacheKeyFor(suite.issuerWithURL, "dropped")] = &keyEntry{
 		key:          &Key{PublicKey: &suite.rsaKey.PublicKey},
 		downloadedAt: time.Now(),
 	}
@@ -753,8 +754,75 @@ func (suite *JWKSDownloaderTestSuite) TestKeysTheIdentityProviderDroppedAreRemov
 	suite.Require().NoError(err)
 	suite.Require().Equal(int32(1), provider.keySetRequests.Load())
 
-	_, found := suite.downloader.keys.entries["dropped"]
+	_, found := suite.downloader.keys.entries[cacheKeyFor(suite.issuerWithURL, "dropped")]
 	suite.Require().False(found)
+}
+
+func (suite *JWKSDownloaderTestSuite) TestSameKeyIdOfDifferentIssuersIsCachedSeparately() {
+	otherIssuer := &configReloader.Config{IssuerURL: "https://other-issuer.example.com", JwksURL: "https://other-issuer.example.com/jwks"}
+	suite.downloader.storeKeys(suite.issuerWithURL, map[string]*Key{"shared": {PublicKey: &suite.rsaKey.PublicKey}})
+	suite.downloader.addRejectedKid(suite.issuerWithURL, "rejected")
+
+	key, err := suite.downloader.getFromCaches(suite.issuerWithURL, "shared")
+	suite.Require().NoError(err)
+	suite.Require().Equal(&suite.rsaKey.PublicKey, key.PublicKey)
+
+	key, err = suite.downloader.getFromCaches(otherIssuer, "shared")
+	suite.Require().NoError(err)
+	suite.Require().Nil(key)
+
+	_, err = suite.downloader.getFromCaches(suite.issuerWithURL, "rejected")
+	suite.Require().ErrorIs(err, ErrNoKey)
+	_, err = suite.downloader.getFromCaches(otherIssuer, "rejected")
+	suite.Require().NoError(err)
+}
+
+func (suite *JWKSDownloaderTestSuite) TestStoringKeysOfOneIssuerKeepsKeysOfAnother() {
+	otherIssuer := &configReloader.Config{IssuerURL: "https://other-issuer.example.com", JwksURL: "https://other-issuer.example.com/jwks"}
+	suite.downloader.storeKeys(suite.issuerWithURL, map[string]*Key{"first": {PublicKey: &suite.rsaKey.PublicKey}})
+	suite.downloader.storeKeys(otherIssuer, map[string]*Key{"second": {PublicKey: &suite.rsaKey.PublicKey}})
+
+	suite.Require().NotNil(suite.downloader.cachedKey(suite.issuerWithURL, "first"))
+	suite.Require().NotNil(suite.downloader.cachedKey(otherIssuer, "second"))
+
+	// a new download of an issuer replaces only its own keys
+	suite.downloader.storeKeys(suite.issuerWithURL, map[string]*Key{"renewed": {PublicKey: &suite.rsaKey.PublicKey}})
+	suite.Require().Nil(suite.downloader.cachedKey(suite.issuerWithURL, "first"))
+	suite.Require().NotNil(suite.downloader.cachedKey(suite.issuerWithURL, "renewed"))
+	suite.Require().NotNil(suite.downloader.cachedKey(otherIssuer, "second"))
+}
+
+func (suite *JWKSDownloaderTestSuite) TestStoringKeysRemovesExpiredKeysOfOtherIssuers() {
+	retiredIssuer := &configReloader.Config{IssuerURL: "https://retired-issuer.example.com", JwksURL: "https://retired-issuer.example.com/jwks"}
+	freshIssuer := &configReloader.Config{IssuerURL: "https://fresh-issuer.example.com", JwksURL: "https://fresh-issuer.example.com/jwks"}
+	suite.downloader.keys.entries[cacheKeyFor(retiredIssuer, "retired")] = &keyEntry{
+		key:          &Key{PublicKey: &suite.rsaKey.PublicKey},
+		downloadedAt: time.Now().Add(-2 * suite.downloader.keyTTL),
+		ttl:          suite.downloader.keyTTL,
+	}
+	suite.downloader.storeKeys(freshIssuer, map[string]*Key{"fresh": {PublicKey: &suite.rsaKey.PublicKey}})
+
+	suite.downloader.storeKeys(suite.issuerWithURL, map[string]*Key{"current": {PublicKey: &suite.rsaKey.PublicKey}})
+
+	_, found := suite.downloader.keys.entries[cacheKeyFor(retiredIssuer, "retired")]
+	suite.Require().False(found)
+	suite.Require().NotNil(suite.downloader.cachedKey(freshIssuer, "fresh"))
+	suite.Require().NotNil(suite.downloader.cachedKey(suite.issuerWithURL, "current"))
+}
+
+func (suite *JWKSDownloaderTestSuite) TestStoringKeysKeepsKeysOfOtherIssuerWithLongerTTL() {
+	longTTLIssuer := &configReloader.Config{
+		IssuerURL:    "https://long-ttl-issuer.example.com",
+		JwksURL:      "https://long-ttl-issuer.example.com/jwks",
+		JwksCacheTTL: metav1.Duration{Duration: 10 * suite.downloader.keyTTL},
+	}
+	suite.downloader.storeKeys(longTTLIssuer, map[string]*Key{"long": {PublicKey: &suite.rsaKey.PublicKey}})
+
+	// older than the platform TTL, but within the issuer's own
+	suite.ageCachedKeys(2 * suite.downloader.keyTTL)
+	suite.downloader.storeKeys(suite.issuerWithURL, map[string]*Key{"current": {PublicKey: &suite.rsaKey.PublicKey}})
+
+	suite.Require().NotNil(suite.downloader.cachedKey(longTTLIssuer, "long"))
 }
 
 func (suite *JWKSDownloaderTestSuite) TestFlushKeysRemovesCachedKeysButNotRejectedKeyIds() {
@@ -907,7 +975,7 @@ func (suite *JWKSDownloaderTestSuite) TestRequestsAbovePendingLimitQueueForASlot
 
 func (suite *JWKSDownloaderTestSuite) TestQueuedRequestStopsAtItsOwnDeadline() {
 	suite.downloader.rateLimiter.pending = semaphore.NewWeighted(1)
-	suite.Require().NoError(suite.downloader.rateLimiter.acquirePendingSlot(context.Background()))
+	suite.Require().NoError(suite.downloader.rateLimiter.acquirePendingSlot(context.Background(), "test-source"))
 	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 	defer cancel()
 
@@ -932,7 +1000,7 @@ func (suite *JWKSDownloaderTestSuite) TestCallerThatStopsReleasesItsPendingSlot(
 func (suite *JWKSDownloaderTestSuite) TestFailedDownloadBacksOff() {
 	suite.downloader.rateLimiter.backoff = time.Hour
 	provider := suite.useFakeIdentityProvider(suite.webKey("weak", &suite.weakRSAKey.PublicKey, nil))
-	suite.downloader.keys.entries["cached"] = &keyEntry{
+	suite.downloader.keys.entries[cacheKeyFor(suite.issuerWithURL, "cached")] = &keyEntry{
 		key:          &Key{PublicKey: &suite.rsaKey.PublicKey},
 		downloadedAt: time.Now(),
 	}
@@ -964,9 +1032,25 @@ func (suite *JWKSDownloaderTestSuite) TestFailedDownloadBacksOff() {
 	for _, kid := range []string{"new-1", "new-2"} {
 		_, err := suite.downloader.GetKey(context.Background(), suite.issuerWithURL, kid)
 		suite.Require().ErrorIs(err, ErrNoKey)
-		suite.Require().False(suite.downloader.isRejectedKid(kid))
+		suite.Require().False(suite.downloader.isRejectedKid(suite.issuerWithURL, kid))
 	}
 	key, err := suite.downloader.GetKey(context.Background(), suite.issuerWithURL, "cached")
+	suite.Require().NoError(err)
+	suite.Require().Equal(&suite.rsaKey.PublicKey, key.PublicKey)
+	suite.Require().Equal(int32(1), provider.keySetRequests.Load())
+}
+
+func (suite *JWKSDownloaderTestSuite) TestFailedDownloadOfOneIssuerDoesNotBlockAnother() {
+	provider := suite.useFakeIdentityProvider()
+	close(provider.releaseKeySet)
+	failingIssuer := &configReloader.Config{IssuerURL: "https://failing-issuer.example.com", JwksURL: "https://failing-issuer.example.com/jwks"}
+	suite.downloader.rateLimiter.backoff = time.Hour
+	suite.downloader.rateLimiter.finishDownload(failingIssuer.IssuerURL+"|"+failingIssuer.JwksURL, errors.New("Failed to download"))
+
+	_, err := suite.downloader.GetKey(context.Background(), failingIssuer, "any-key")
+	suite.Require().ErrorIs(err, ErrNoKey)
+
+	key, err := suite.downloader.GetKey(context.Background(), suite.issuerWithURL, "rsa-key")
 	suite.Require().NoError(err)
 	suite.Require().Equal(&suite.rsaKey.PublicKey, key.PublicKey)
 	suite.Require().Equal(int32(1), provider.keySetRequests.Load())
@@ -1036,7 +1120,7 @@ func (suite *JWKSDownloaderTestSuite) ageCachedKeys(age time.Duration) {
 func (suite *JWKSDownloaderTestSuite) expireRejectedKid(kid string) {
 	suite.downloader.rejectedKids.Lock()
 	defer suite.downloader.rejectedKids.Unlock()
-	suite.downloader.rejectedKids.expiresAt[kid] = time.Now().Add(-time.Second)
+	suite.downloader.rejectedKids.expiresAt[cacheKeyFor(suite.issuerWithURL, kid)] = time.Now().Add(-time.Second)
 }
 
 // newResponse builds the response an identity provider gives, with a body that can be read once.

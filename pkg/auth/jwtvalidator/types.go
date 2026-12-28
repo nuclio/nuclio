@@ -122,10 +122,11 @@ type keyOperations struct {
 	KeyOps []string `json:"key_ops"`
 }
 
-// keyEntry is a cached key, with when it was downloaded.
+// keyEntry is a cached key, with when it was downloaded and the TTL of its key source.
 type keyEntry struct {
 	key          *Key
 	downloadedAt time.Time
+	ttl          time.Duration
 }
 
 // keyCache holds the downloaded keys by key ID.

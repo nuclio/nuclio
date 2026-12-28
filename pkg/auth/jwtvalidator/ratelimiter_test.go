@@ -27,6 +27,8 @@ import (
 	"github.com/stretchr/testify/suite"
 )
 
+const testSource = "https://issuer.example.com|https://issuer.example.com/jwks"
+
 type DownloadRateLimiterTestSuite struct {
 	suite.Suite
 }
@@ -39,7 +41,7 @@ func (suite *DownloadRateLimiterTestSuite) TestNewDownloadRateLimiter() {
 	suite.Require().True(limiter.pending.TryAcquire(2))
 	suite.Require().False(limiter.pending.TryAcquire(1))
 	suite.Require().True(limiter.lastDownloadAt.IsZero())
-	suite.Require().True(limiter.backoffUntil.IsZero())
+	suite.Require().Empty(limiter.backoffUntil)
 }
 
 func (suite *DownloadRateLimiterTestSuite) TestAcquirePendingSlot() {
@@ -54,9 +56,9 @@ func (suite *DownloadRateLimiterTestSuite) TestAcquirePendingSlot() {
 	} {
 		suite.Run(testCase.name, func() {
 			limiter := newDownloadRateLimiter(time.Second, time.Minute, 1)
-			limiter.backoffUntil = testCase.backoffUntil
+			limiter.backoffUntil[testSource] = testCase.backoffUntil
 
-			err := limiter.acquirePendingSlot(context.Background())
+			err := limiter.acquirePendingSlot(context.Background(), testSource)
 
 			if testCase.expectedError == "" {
 				suite.Require().NoError(err)
@@ -70,21 +72,21 @@ func (suite *DownloadRateLimiterTestSuite) TestAcquirePendingSlot() {
 
 func (suite *DownloadRateLimiterTestSuite) TestBackoffDoesNotKeepASlot() {
 	limiter := newDownloadRateLimiter(time.Second, time.Minute, 1)
-	limiter.backoffUntil = time.Now().Add(time.Hour)
+	limiter.backoffUntil[testSource] = time.Now().Add(time.Hour)
 
-	suite.Require().Error(limiter.acquirePendingSlot(context.Background()))
+	suite.Require().Error(limiter.acquirePendingSlot(context.Background(), testSource))
 
 	suite.Require().True(limiter.pending.TryAcquire(1))
 }
 
 func (suite *DownloadRateLimiterTestSuite) TestAcquirePendingSlotQueuesUntilASlotIsFree() {
 	limiter := newDownloadRateLimiter(time.Second, time.Minute, 1)
-	suite.Require().NoError(limiter.acquirePendingSlot(context.Background()))
+	suite.Require().NoError(limiter.acquirePendingSlot(context.Background(), testSource))
 
 	// the request gets its slot once the first one is released, whether it started before or after the release
 	acquired := make(chan error, 1)
 	go func() {
-		acquired <- limiter.acquirePendingSlot(context.Background())
+		acquired <- limiter.acquirePendingSlot(context.Background(), testSource)
 	}()
 	limiter.releasePendingSlot()
 
@@ -93,26 +95,26 @@ func (suite *DownloadRateLimiterTestSuite) TestAcquirePendingSlotQueuesUntilASlo
 
 func (suite *DownloadRateLimiterTestSuite) TestAcquirePendingSlotStopsWhenContextIsDone() {
 	limiter := newDownloadRateLimiter(time.Second, time.Minute, 1)
-	suite.Require().NoError(limiter.acquirePendingSlot(context.Background()))
+	suite.Require().NoError(limiter.acquirePendingSlot(context.Background(), testSource))
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	err := limiter.acquirePendingSlot(ctx)
+	err := limiter.acquirePendingSlot(ctx, testSource)
 
 	suite.Require().ErrorIs(err, context.Canceled)
 }
 
 func (suite *DownloadRateLimiterTestSuite) TestAcquirePendingSlotRejectsRequestQueuedDuringFailedDownload() {
 	limiter := newDownloadRateLimiter(time.Second, time.Hour, 1)
-	suite.Require().NoError(limiter.acquirePendingSlot(context.Background()))
+	suite.Require().NoError(limiter.acquirePendingSlot(context.Background(), testSource))
 
 	acquired := make(chan error, 1)
 	go func() {
-		acquired <- limiter.acquirePendingSlot(context.Background())
+		acquired <- limiter.acquirePendingSlot(context.Background(), testSource)
 	}()
 
 	// the holder's download fails, which starts the back-off before its slot is released
-	limiter.finishDownload(errors.New("Failed to download"))
+	limiter.finishDownload(testSource, errors.New("Failed to download"))
 	limiter.releasePendingSlot()
 
 	suite.Require().Error(<-acquired)
@@ -131,21 +133,41 @@ func (suite *DownloadRateLimiterTestSuite) TestIsBackingOff() {
 	} {
 		suite.Run(testCase.name, func() {
 			limiter := newDownloadRateLimiter(time.Second, time.Minute, 1)
-			limiter.backoffUntil = testCase.backoffUntil
+			limiter.backoffUntil[testSource] = testCase.backoffUntil
 
-			suite.Require().Equal(testCase.expected, limiter.isBackingOff())
+			suite.Require().Equal(testCase.expected, limiter.isBackingOff(testSource))
 		})
 	}
 }
 
+func (suite *DownloadRateLimiterTestSuite) TestBackoffOfOneSourceDoesNotAffectAnother() {
+	limiter := newDownloadRateLimiter(time.Second, time.Hour, 2)
+	otherSource := "https://other.example.com|https://other.example.com/jwks"
+
+	limiter.finishDownload(testSource, errors.New("Failed to download"))
+
+	suite.Require().Error(limiter.acquirePendingSlot(context.Background(), testSource))
+	suite.Require().NoError(limiter.acquirePendingSlot(context.Background(), otherSource))
+}
+
+func (suite *DownloadRateLimiterTestSuite) TestFinishDownloadRemovesFinishedBackoffsOfOtherSources() {
+	limiter := newDownloadRateLimiter(time.Second, time.Hour, 1)
+	limiter.backoffUntil["https://retired.example.com|"] = time.Now().Add(-time.Second)
+
+	limiter.finishDownload(testSource, errors.New("Failed to download"))
+
+	suite.Require().Len(limiter.backoffUntil, 1)
+	suite.Require().Contains(limiter.backoffUntil, testSource)
+}
+
 func (suite *DownloadRateLimiterTestSuite) TestReleasePendingSlot() {
 	limiter := newDownloadRateLimiter(time.Second, time.Minute, 1)
-	suite.Require().NoError(limiter.acquirePendingSlot(context.Background()))
+	suite.Require().NoError(limiter.acquirePendingSlot(context.Background(), testSource))
 	suite.Require().False(limiter.pending.TryAcquire(1))
 
 	limiter.releasePendingSlot()
 
-	suite.Require().NoError(limiter.acquirePendingSlot(context.Background()))
+	suite.Require().NoError(limiter.acquirePendingSlot(context.Background(), testSource))
 }
 
 func (suite *DownloadRateLimiterTestSuite) TestDelayForDownloadGapSleepsTheRestOfTheGap() {
@@ -202,14 +224,14 @@ func (suite *DownloadRateLimiterTestSuite) TestFinishDownload() {
 			limiter := newDownloadRateLimiter(time.Second, backoff, 1)
 			startedAt := time.Now()
 
-			limiter.finishDownload(testCase.downloadErr)
+			limiter.finishDownload(testSource, testCase.downloadErr)
 
 			suite.Require().False(limiter.lastDownloadAt.Before(startedAt))
 			if !testCase.expectedBackoff {
-				suite.Require().True(limiter.backoffUntil.IsZero())
+				suite.Require().Empty(limiter.backoffUntil)
 				return
 			}
-			suite.Require().Equal(limiter.lastDownloadAt.Add(backoff), limiter.backoffUntil)
+			suite.Require().Equal(limiter.lastDownloadAt.Add(backoff), limiter.backoffUntil[testSource])
 		})
 	}
 }
@@ -217,21 +239,21 @@ func (suite *DownloadRateLimiterTestSuite) TestFinishDownload() {
 func (suite *DownloadRateLimiterTestSuite) TestFinishDownloadStartsBackoffThatRejectsRequests() {
 	limiter := newDownloadRateLimiter(time.Second, time.Hour, 1)
 
-	limiter.finishDownload(errors.New("Failed to download"))
+	limiter.finishDownload(testSource, errors.New("Failed to download"))
 
-	suite.Require().Error(limiter.acquirePendingSlot(context.Background()))
+	suite.Require().Error(limiter.acquirePendingSlot(context.Background(), testSource))
 }
 
 func (suite *DownloadRateLimiterTestSuite) TestReset() {
 	limiter := newDownloadRateLimiter(time.Second, time.Hour, 1)
-	limiter.finishDownload(errors.New("Failed to download"))
-	suite.Require().Error(limiter.acquirePendingSlot(context.Background()))
+	limiter.finishDownload(testSource, errors.New("Failed to download"))
+	suite.Require().Error(limiter.acquirePendingSlot(context.Background(), testSource))
 
 	limiter.reset()
 
 	suite.Require().True(limiter.lastDownloadAt.IsZero())
-	suite.Require().True(limiter.backoffUntil.IsZero())
-	suite.Require().NoError(limiter.acquirePendingSlot(context.Background()))
+	suite.Require().Empty(limiter.backoffUntil)
+	suite.Require().NoError(limiter.acquirePendingSlot(context.Background(), testSource))
 }
 
 func TestDownloadRateLimiterTestSuite(t *testing.T) {

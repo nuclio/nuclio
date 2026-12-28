@@ -106,7 +106,7 @@ func (suite *ConfigTestSuite) TestParseConfig() {
 		{name: "not json", content: `issuer`, expectedError: "Failed to parse issuer entry"},
 	} {
 		suite.Run(testCase.name, func() {
-			config, err := parseConfig([]byte(testCase.content))
+			config, err := ParseConfig([]byte(testCase.content))
 			if testCase.expectedError != "" {
 				suite.Require().Error(err)
 				suite.Require().Contains(errors.GetErrorStackString(err, -1), testCase.expectedError)

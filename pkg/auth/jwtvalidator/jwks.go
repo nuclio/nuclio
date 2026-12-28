@@ -96,9 +96,13 @@ func (d *JWKSDownloader) GetKey(ctx context.Context, issuer *configReloader.Conf
 		return key, err
 	}
 
+	// The issuer entry can change between requests, so only callers using the same key source share a flight
+	// and a back-off.
+	sourceKey := issuer.IssuerURL + "|" + issuer.JwksURL
+
 	// An unknown key ID is held for the next download, since a real key ID that is new looks like a junk one
 	// until the key set is downloaded. When too many requests are held, this one queues for a slot.
-	if err := d.rateLimiter.acquirePendingSlot(ctx); err != nil {
+	if err := d.rateLimiter.acquirePendingSlot(ctx, sourceKey); err != nil {
 		if ctx.Err() != nil {
 			return nil, err
 		}
@@ -112,14 +116,12 @@ func (d *JWKSDownloader) GetKey(ctx context.Context, issuer *configReloader.Conf
 		return key, err
 	}
 
-	// The issuer entry can change between requests, so only callers using the same key source share a flight.
-	flightKey := issuer.IssuerURL + "|" + issuer.JwksURL
-	resultChan := d.flight.DoChan(flightKey, func() (interface{}, error) {
+	resultChan := d.flight.DoChan(sourceKey, func() (interface{}, error) {
 		// Detached ctx so one caller giving up doesn't fail every caller sharing the download.
 		detachedCtx := context.WithoutCancel(ctx)
 
 		// a download that failed after this caller got its slot started the back-off, and its flight is already gone
-		if d.rateLimiter.isBackingOff() {
+		if d.rateLimiter.isBackingOff(sourceKey) {
 			return nil, errors.Wrap(ErrNoKey, "Key set download is backing off")
 		}
 
@@ -127,12 +129,12 @@ func (d *JWKSDownloader) GetKey(ctx context.Context, issuer *configReloader.Conf
 		d.rateLimiter.delayForDownloadGap()
 
 		keys, err := d.download(detachedCtx, issuer)
-		d.rateLimiter.finishDownload(err)
+		d.rateLimiter.finishDownload(sourceKey, err)
 		if err != nil {
 			d.logger.WarnWithCtx(detachedCtx, "Key set download failed, backing off", "backoff", d.rateLimiter.backoff.String())
 			return nil, err
 		}
-		d.storeKeys(keys)
+		d.storeKeys(issuer, keys)
 		return keys, nil
 	})
 
@@ -145,7 +147,7 @@ func (d *JWKSDownloader) GetKey(ctx context.Context, issuer *configReloader.Conf
 		// callers sharing the flight may ask for different key IDs, so each picks its own from the key set
 		key := result.Val.(map[string]*Key)[kid]
 		if key == nil {
-			d.addRejectedKid(kid)
+			d.addRejectedKid(issuer, kid)
 			return nil, errors.Wrapf(ErrNoKey, "Key set has no usable key for the key ID (kid=%s)", kid)
 		}
 		return key, nil
@@ -167,7 +169,7 @@ func (d *JWKSDownloader) FlushKeys() {
 // getFromCaches returns the key, or the rejection, that the caches already have for the key ID. Both are nil when
 // the caches know nothing about it.
 func (d *JWKSDownloader) getFromCaches(issuer *configReloader.Config, kid string) (*Key, error) {
-	if d.isRejectedKid(kid) {
+	if d.isRejectedKid(issuer, kid) {
 		return nil, errors.Wrapf(ErrNoKey, "Key ID recently had no usable key (kid=%s)", kid)
 	}
 	return d.cachedKey(issuer, kid), nil
@@ -175,23 +177,20 @@ func (d *JWKSDownloader) getFromCaches(issuer *configReloader.Config, kid string
 
 // cachedKey returns the key when it is cached and within the TTL.
 func (d *JWKSDownloader) cachedKey(issuer *configReloader.Config, kid string) *Key {
+	cacheKey := cacheKeyFor(issuer, kid)
 	d.keys.RLock()
-	entry, found := d.keys.entries[kid]
+	entry, found := d.keys.entries[cacheKey]
 	d.keys.RUnlock()
 
 	if !found {
 		return nil
 	}
 
-	ttl := issuer.JwksCacheTTL.Duration
-	if ttl <= 0 {
-		ttl = d.keyTTL
-	}
-	if time.Since(entry.downloadedAt) >= ttl {
+	if time.Since(entry.downloadedAt) >= d.getTTL(issuer) {
 		// only this entry: a download may have replaced it with a fresh one in the meantime
 		d.keys.Lock()
-		if d.keys.entries[kid] == entry {
-			delete(d.keys.entries, kid)
+		if d.keys.entries[cacheKey] == entry {
+			delete(d.keys.entries, cacheKey)
 		}
 		d.keys.Unlock()
 		return nil
@@ -199,24 +198,39 @@ func (d *JWKSDownloader) cachedKey(issuer *configReloader.Config, kid string) *K
 	return entry.key
 }
 
-// storeKeys replaces the cached keys with the downloaded ones, which drops the keys the identity provider
-// no longer has, so they are not used after their TTL.
-func (d *JWKSDownloader) storeKeys(keys map[string]*Key) {
+// storeKeys replaces the issuer's cached keys with the downloaded ones, which drops the keys the identity
+// provider no longer has, so they are not used after their TTL. Other issuers' keys are kept unless they expired,
+// so keys of removed key sources don't accumulate.
+func (d *JWKSDownloader) storeKeys(issuer *configReloader.Config, keys map[string]*Key) {
 	downloadedAt := time.Now()
-	entries := make(map[string]*keyEntry, len(keys))
-	for kid, key := range keys {
-		entries[kid] = &keyEntry{key: key, downloadedAt: downloadedAt}
-	}
+	ttl := d.getTTL(issuer)
+	prefix := cacheKeyFor(issuer, "")
 
 	d.keys.Lock()
 	defer d.keys.Unlock()
-	d.keys.entries = entries
+	for cacheKey, entry := range d.keys.entries {
+		if strings.HasPrefix(cacheKey, prefix) || downloadedAt.Sub(entry.downloadedAt) >= entry.ttl {
+			delete(d.keys.entries, cacheKey)
+		}
+	}
+	for kid, key := range keys {
+		d.keys.entries[cacheKeyFor(issuer, kid)] = &keyEntry{key: key, downloadedAt: downloadedAt, ttl: ttl}
+	}
+}
+
+// getTTL returns how long the issuer's keys stay cached: its own TTL, or the platform default when it has none.
+func (d *JWKSDownloader) getTTL(issuer *configReloader.Config) time.Duration {
+	if issuer.JwksCacheTTL.Duration > 0 {
+		return issuer.JwksCacheTTL.Duration
+	}
+	return d.keyTTL
 }
 
 // isRejectedKid reports whether the key ID is rejected, and removes its entry when it has expired.
-func (d *JWKSDownloader) isRejectedKid(kid string) bool {
+func (d *JWKSDownloader) isRejectedKid(issuer *configReloader.Config, kid string) bool {
+	cacheKey := cacheKeyFor(issuer, kid)
 	d.rejectedKids.RLock()
-	expiresAt, found := d.rejectedKids.expiresAt[kid]
+	expiresAt, found := d.rejectedKids.expiresAt[cacheKey]
 	d.rejectedKids.RUnlock()
 
 	if !found {
@@ -230,25 +244,26 @@ func (d *JWKSDownloader) isRejectedKid(kid string) bool {
 	// renewed in between
 	d.rejectedKids.Lock()
 	defer d.rejectedKids.Unlock()
-	if expiresAt, found := d.rejectedKids.expiresAt[kid]; found && !time.Now().Before(expiresAt) {
-		delete(d.rejectedKids.expiresAt, kid)
+	if expiresAt, found := d.rejectedKids.expiresAt[cacheKey]; found && !time.Now().Before(expiresAt) {
+		delete(d.rejectedKids.expiresAt, cacheKey)
 	}
 	return false
 }
 
 // addRejectedKid remembers a key ID that has no usable key. When the cache is full, it drops the expired entries
 // first, and the new key ID is not stored if there is still no room.
-func (d *JWKSDownloader) addRejectedKid(kid string) {
+func (d *JWKSDownloader) addRejectedKid(issuer *configReloader.Config, kid string) {
 	// the validator never asks for a key ID in another format, so storing it would only use memory
 	if !kidPattern.MatchString(kid) {
 		return
 	}
 
+	cacheKey := cacheKeyFor(issuer, kid)
 	d.rejectedKids.Lock()
 	defer d.rejectedKids.Unlock()
 
 	now := time.Now()
-	if _, exists := d.rejectedKids.expiresAt[kid]; !exists && len(d.rejectedKids.expiresAt) >= d.rejectedKids.size {
+	if _, exists := d.rejectedKids.expiresAt[cacheKey]; !exists && len(d.rejectedKids.expiresAt) >= d.rejectedKids.size {
 		for rejectedKid, expiresAt := range d.rejectedKids.expiresAt {
 			if !now.Before(expiresAt) {
 				delete(d.rejectedKids.expiresAt, rejectedKid)
@@ -258,7 +273,12 @@ func (d *JWKSDownloader) addRejectedKid(kid string) {
 			return
 		}
 	}
-	d.rejectedKids.expiresAt[kid] = now.Add(d.rejectedKids.ttl)
+	d.rejectedKids.expiresAt[cacheKey] = now.Add(d.rejectedKids.ttl)
+}
+
+// cacheKeyFor scopes a key ID to the key source it came from, since two issuers can use the same key ID.
+func cacheKeyFor(issuer *configReloader.Config, kid string) string {
+	return issuer.IssuerURL + "|" + issuer.JwksURL + "|" + kid
 }
 
 // download downloads the key set of the issuer and returns its usable keys by key ID.
