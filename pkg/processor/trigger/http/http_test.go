@@ -207,6 +207,22 @@ func (suite *TestSuite) TestGetFieldsRepeatedQueryParameters() {
 	suite.Require().Equal("10", singleFields["limit"])
 }
 
+func (suite *TestSuite) TestGetAuthInfo() {
+	requestCtx := &fasthttp.RequestCtx{}
+	requestCtx.Request.Header.Set(headers.NuclioAuthIssuer, "issuer-a")
+	requestCtx.Request.Header.Set(headers.NuclioAuthIdentity, "alice")
+
+	// external authentication: the identity headers set by the auth-proxy are exposed
+	externalEvent := &Event{ctx: requestCtx, externalAuth: true}
+	authInfo := externalEvent.GetAuthInfo()
+	suite.Require().NotNil(authInfo)
+	suite.Require().Equal("issuer-a", authInfo.Issuer)
+	suite.Require().Equal("alice", authInfo.Identity)
+
+	// any other mode: the headers are never trusted
+	suite.Require().Nil((&Event{ctx: requestCtx}).GetAuthInfo())
+}
+
 func (suite *TestSuite) TestInternalHealthiness() {
 	client := suite.getClient()
 	for _, testCase := range []struct {
