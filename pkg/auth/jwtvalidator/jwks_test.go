@@ -791,6 +791,23 @@ func (suite *JWKSDownloaderTestSuite) TestStoringKeysOfOneIssuerKeepsKeysOfAnoth
 	suite.Require().NotNil(suite.downloader.cachedKey(otherIssuer, "second"))
 }
 
+func (suite *JWKSDownloaderTestSuite) TestStoringKeysRemovesExpiredKeysOfOtherIssuers() {
+	retiredIssuer := &configReloader.Config{IssuerURL: "https://retired-issuer.example.com", JwksURL: "https://retired-issuer.example.com/jwks"}
+	freshIssuer := &configReloader.Config{IssuerURL: "https://fresh-issuer.example.com", JwksURL: "https://fresh-issuer.example.com/jwks"}
+	suite.downloader.keys.entries[cacheKeyFor(retiredIssuer, "retired")] = &keyEntry{
+		key:          &Key{PublicKey: &suite.rsaKey.PublicKey},
+		downloadedAt: time.Now().Add(-2 * suite.downloader.keyTTL),
+	}
+	suite.downloader.storeKeys(freshIssuer, map[string]*Key{"fresh": {PublicKey: &suite.rsaKey.PublicKey}})
+
+	suite.downloader.storeKeys(suite.issuerWithURL, map[string]*Key{"current": {PublicKey: &suite.rsaKey.PublicKey}})
+
+	_, found := suite.downloader.keys.entries[cacheKeyFor(retiredIssuer, "retired")]
+	suite.Require().False(found)
+	suite.Require().NotNil(suite.downloader.cachedKey(freshIssuer, "fresh"))
+	suite.Require().NotNil(suite.downloader.cachedKey(suite.issuerWithURL, "current"))
+}
+
 func (suite *JWKSDownloaderTestSuite) TestFlushKeysRemovesCachedKeysButNotRejectedKeyIds() {
 	provider := suite.useFakeIdentityProvider()
 	close(provider.releaseKeySet)

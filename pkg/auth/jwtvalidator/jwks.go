@@ -201,15 +201,16 @@ func (d *JWKSDownloader) cachedKey(issuer *configReloader.Config, kid string) *K
 }
 
 // storeKeys replaces the issuer's cached keys with the downloaded ones, which drops the keys the identity
-// provider no longer has, so they are not used after their TTL. Other issuers' keys are kept.
+// provider no longer has, so they are not used after their TTL. Other issuers' keys are kept unless they expired,
+// so keys of removed key sources don't accumulate.
 func (d *JWKSDownloader) storeKeys(issuer *configReloader.Config, keys map[string]*Key) {
 	downloadedAt := time.Now()
 	prefix := cacheKeyFor(issuer, "")
 
 	d.keys.Lock()
 	defer d.keys.Unlock()
-	for cacheKey := range d.keys.entries {
-		if strings.HasPrefix(cacheKey, prefix) {
+	for cacheKey, entry := range d.keys.entries {
+		if strings.HasPrefix(cacheKey, prefix) || downloadedAt.Sub(entry.downloadedAt) >= d.keyTTL {
 			delete(d.keys.entries, cacheKey)
 		}
 	}
