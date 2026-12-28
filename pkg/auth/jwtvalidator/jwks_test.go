@@ -958,7 +958,7 @@ func (suite *JWKSDownloaderTestSuite) TestRequestsAbovePendingLimitQueueForASlot
 
 func (suite *JWKSDownloaderTestSuite) TestQueuedRequestStopsAtItsOwnDeadline() {
 	suite.downloader.rateLimiter.pending = semaphore.NewWeighted(1)
-	suite.Require().NoError(suite.downloader.rateLimiter.acquirePendingSlot(context.Background()))
+	suite.Require().NoError(suite.downloader.rateLimiter.acquirePendingSlot(context.Background(), "test-source"))
 	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 	defer cancel()
 
@@ -1018,6 +1018,22 @@ func (suite *JWKSDownloaderTestSuite) TestFailedDownloadBacksOff() {
 		suite.Require().False(suite.downloader.isRejectedKid(suite.issuerWithURL, kid))
 	}
 	key, err := suite.downloader.GetKey(context.Background(), suite.issuerWithURL, "cached")
+	suite.Require().NoError(err)
+	suite.Require().Equal(&suite.rsaKey.PublicKey, key.PublicKey)
+	suite.Require().Equal(int32(1), provider.keySetRequests.Load())
+}
+
+func (suite *JWKSDownloaderTestSuite) TestFailedDownloadOfOneIssuerDoesNotBlockAnother() {
+	provider := suite.useFakeIdentityProvider()
+	close(provider.releaseKeySet)
+	failingIssuer := &configReloader.Config{IssuerURL: "https://failing-issuer.example.com", JwksURL: "https://failing-issuer.example.com/jwks"}
+	suite.downloader.rateLimiter.backoff = time.Hour
+	suite.downloader.rateLimiter.finishDownload(failingIssuer.IssuerURL+"|"+failingIssuer.JwksURL, errors.New("Failed to download"))
+
+	_, err := suite.downloader.GetKey(context.Background(), failingIssuer, "any-key")
+	suite.Require().ErrorIs(err, ErrNoKey)
+
+	key, err := suite.downloader.GetKey(context.Background(), suite.issuerWithURL, "rsa-key")
 	suite.Require().NoError(err)
 	suite.Require().Equal(&suite.rsaKey.PublicKey, key.PublicKey)
 	suite.Require().Equal(int32(1), provider.keySetRequests.Load())

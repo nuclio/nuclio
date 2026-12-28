@@ -26,46 +26,49 @@ import (
 )
 
 // downloadRateLimiter decides when the key set may be downloaded, and limits how many requests are held for it.
+// The gap and the pending slots are shared by every key source; the back-off is kept per key source, so a
+// failing source does not block the healthy ones.
 type downloadRateLimiter struct {
 	sync.Mutex
 	gap            time.Duration
 	backoff        time.Duration
 	lastDownloadAt time.Time
-	backoffUntil   time.Time
+	backoffUntil   map[string]time.Time
 	pending        *semaphore.Weighted
 }
 
 // newDownloadRateLimiter creates a rate limiter
 func newDownloadRateLimiter(gap, backoff time.Duration, maxPending int) *downloadRateLimiter {
 	return &downloadRateLimiter{
-		gap:     gap,
-		backoff: backoff,
-		pending: semaphore.NewWeighted(int64(maxPending)),
+		gap:          gap,
+		backoff:      backoff,
+		backoffUntil: map[string]time.Time{},
+		pending:      semaphore.NewWeighted(int64(maxPending)),
 	}
 }
 
 // acquirePendingSlot lets the request be held for a download. When every slot is taken, the request waits
-// for a free one until ctx is done. It fails while downloads are backing off after a failure. A request that
-// got a slot must release it.
-func (limiter *downloadRateLimiter) acquirePendingSlot(ctx context.Context) error {
+// for a free one until ctx is done. It fails while downloads of the key source are backing off after a failure.
+// A request that got a slot must release it.
+func (limiter *downloadRateLimiter) acquirePendingSlot(ctx context.Context, source string) error {
 	if err := limiter.pending.Acquire(ctx, 1); err != nil {
 		return errors.Wrap(err, "Failed to acquire a slot for a key set download")
 	}
 
 	// a download that failed while this request was queued for a slot started the back-off
-	if limiter.isBackingOff() {
+	if limiter.isBackingOff(source) {
 		limiter.pending.Release(1)
 		return errors.New("Key set download is backing off")
 	}
 	return nil
 }
 
-// isBackingOff reports whether no download may start because the last one failed.
-func (limiter *downloadRateLimiter) isBackingOff() bool {
+// isBackingOff reports whether no download of the key source may start because its last one failed.
+func (limiter *downloadRateLimiter) isBackingOff(source string) bool {
 	limiter.Lock()
 	defer limiter.Unlock()
 
-	return time.Now().Before(limiter.backoffUntil)
+	return time.Now().Before(limiter.backoffUntil[source])
 }
 
 // releasePendingSlot gives back a slot taken by acquirePendingSlot.
@@ -84,22 +87,28 @@ func (limiter *downloadRateLimiter) delayForDownloadGap() {
 	}
 }
 
-// finishDownload records the end of a download, and starts the back-off when it failed.
-func (limiter *downloadRateLimiter) finishDownload(downloadErr error) {
+// finishDownload records the end of a download, and starts the back-off of the key source when it failed.
+func (limiter *downloadRateLimiter) finishDownload(source string, downloadErr error) {
 	limiter.Lock()
 	defer limiter.Unlock()
 
 	limiter.lastDownloadAt = time.Now()
 	if downloadErr != nil {
-		limiter.backoffUntil = limiter.lastDownloadAt.Add(limiter.backoff)
+		// drop the finished back-offs of other sources, so retired sources don't accumulate
+		for otherSource, backoffUntil := range limiter.backoffUntil {
+			if !limiter.lastDownloadAt.Before(backoffUntil) {
+				delete(limiter.backoffUntil, otherSource)
+			}
+		}
+		limiter.backoffUntil[source] = limiter.lastDownloadAt.Add(limiter.backoff)
 	}
 }
 
-// reset clears the gap and the back-off, so the next download may start at once.
+// reset clears the gap and every back-off, so the next download may start at once.
 func (limiter *downloadRateLimiter) reset() {
 	limiter.Lock()
 	defer limiter.Unlock()
 
 	limiter.lastDownloadAt = time.Time{}
-	limiter.backoffUntil = time.Time{}
+	limiter.backoffUntil = map[string]time.Time{}
 }

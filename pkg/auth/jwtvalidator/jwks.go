@@ -96,9 +96,13 @@ func (d *JWKSDownloader) GetKey(ctx context.Context, issuer *configReloader.Conf
 		return key, err
 	}
 
+	// The issuer entry can change between requests, so only callers using the same key source share a flight
+	// and a back-off.
+	sourceKey := issuer.IssuerURL + "|" + issuer.JwksURL
+
 	// An unknown key ID is held for the next download, since a real key ID that is new looks like a junk one
 	// until the key set is downloaded. When too many requests are held, this one queues for a slot.
-	if err := d.rateLimiter.acquirePendingSlot(ctx); err != nil {
+	if err := d.rateLimiter.acquirePendingSlot(ctx, sourceKey); err != nil {
 		if ctx.Err() != nil {
 			return nil, err
 		}
@@ -112,14 +116,12 @@ func (d *JWKSDownloader) GetKey(ctx context.Context, issuer *configReloader.Conf
 		return key, err
 	}
 
-	// The issuer entry can change between requests, so only callers using the same key source share a flight.
-	flightKey := issuer.IssuerURL + "|" + issuer.JwksURL
-	resultChan := d.flight.DoChan(flightKey, func() (interface{}, error) {
+	resultChan := d.flight.DoChan(sourceKey, func() (interface{}, error) {
 		// Detached ctx so one caller giving up doesn't fail every caller sharing the download.
 		detachedCtx := context.WithoutCancel(ctx)
 
 		// a download that failed after this caller got its slot started the back-off, and its flight is already gone
-		if d.rateLimiter.isBackingOff() {
+		if d.rateLimiter.isBackingOff(sourceKey) {
 			return nil, errors.Wrap(ErrNoKey, "Key set download is backing off")
 		}
 
@@ -127,7 +129,7 @@ func (d *JWKSDownloader) GetKey(ctx context.Context, issuer *configReloader.Conf
 		d.rateLimiter.delayForDownloadGap()
 
 		keys, err := d.download(detachedCtx, issuer)
-		d.rateLimiter.finishDownload(err)
+		d.rateLimiter.finishDownload(sourceKey, err)
 		if err != nil {
 			d.logger.WarnWithCtx(detachedCtx, "Key set download failed, backing off", "backoff", d.rateLimiter.backoff.String())
 			return nil, err
