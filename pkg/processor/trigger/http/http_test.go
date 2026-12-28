@@ -208,19 +208,25 @@ func (suite *TestSuite) TestGetFieldsRepeatedQueryParameters() {
 }
 
 func (suite *TestSuite) TestGetAuthInfo() {
+	// identity headers set by the auth-proxy are exposed
 	requestCtx := &fasthttp.RequestCtx{}
 	requestCtx.Request.Header.Set(headers.NuclioAuthIssuer, "issuer-a")
 	requestCtx.Request.Header.Set(headers.NuclioAuthIdentity, "alice")
-
-	// external authentication: the identity headers set by the auth-proxy are exposed
-	externalEvent := &Event{ctx: requestCtx, externalAuth: true}
-	authInfo := externalEvent.GetAuthInfo()
+	authInfo := (&Event{ctx: requestCtx}).GetAuthInfo()
 	suite.Require().NotNil(authInfo)
 	suite.Require().Equal("issuer-a", authInfo.Issuer)
 	suite.Require().Equal("alice", authInfo.Identity)
 
-	// any other mode: the headers are never trusted
-	suite.Require().Nil((&Event{ctx: requestCtx}).GetAuthInfo())
+	// a single non-empty header is enough
+	requestCtx = &fasthttp.RequestCtx{}
+	requestCtx.Request.Header.Set(headers.NuclioAuthIdentity, "alice")
+	authInfo = (&Event{ctx: requestCtx}).GetAuthInfo()
+	suite.Require().NotNil(authInfo)
+	suite.Require().Equal("", authInfo.Issuer)
+	suite.Require().Equal("alice", authInfo.Identity)
+
+	// no identity headers: no auth info
+	suite.Require().Nil((&Event{ctx: &fasthttp.RequestCtx{}}).GetAuthInfo())
 }
 
 func (suite *TestSuite) TestInternalHealthiness() {

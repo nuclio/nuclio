@@ -29,9 +29,6 @@ import (
 type Event struct {
 	nuclio.AbstractEvent
 	ctx *fasthttp.RequestCtx
-
-	// externalAuth is set when the function authenticates callers in external mode
-	externalAuth bool
 }
 
 // GetContentType returns the content type of the body
@@ -120,14 +117,16 @@ func (e *Event) GetTimestamp() time.Time {
 	return e.ctx.Time()
 }
 
-// GetAuthInfo returns the caller's verified identity, or nil when the function does not use external authentication
+// GetAuthInfo returns the caller's identity as set by the auth-proxy, or nil when the identity headers are empty
 func (e *Event) GetAuthInfo() *nuclio.AuthInfo {
-	if !e.externalAuth {
+	issuer := e.GetHeaderString(headers.NuclioAuthIssuer)
+	identity := e.GetHeaderString(headers.NuclioAuthIdentity)
+	if issuer == "" && identity == "" {
 		return nil
 	}
 
 	return &nuclio.AuthInfo{
-		Issuer:   e.GetHeaderString(headers.NuclioAuthIssuer),
-		Identity: e.GetHeaderString(headers.NuclioAuthIdentity),
+		Issuer:   issuer,
+		Identity: identity,
 	}
 }

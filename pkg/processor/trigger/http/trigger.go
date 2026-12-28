@@ -29,7 +29,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nuclio/nuclio/pkg/auth"
 	"github.com/nuclio/nuclio/pkg/common"
 	"github.com/nuclio/nuclio/pkg/common/headers"
 	"github.com/nuclio/nuclio/pkg/common/status"
@@ -59,9 +58,6 @@ type http struct {
 	internalHealthPath []byte
 
 	eventTimeout time.Duration
-
-	// externalAuth is true when the trigger's authentication mode is external
-	externalAuth bool
 }
 
 func newTrigger(logger logger.Logger,
@@ -97,9 +93,6 @@ func newTrigger(logger logger.Logger,
 		status:             status.NewSafeStatus(status.Initializing),
 		internalHealthPath: []byte(InternalHealthPath),
 	}
-
-	authenticationMode, _ := configuration.Attributes[auth.AttributeAuthenticationMode].(string)
-	newTrigger.externalAuth = auth.AuthenticationMode(authenticationMode) == auth.AuthenticationModeExternal
 
 	newTrigger.Trigger = &newTrigger
 	newTrigger.allocateEvents(numWorkers)
@@ -170,10 +163,8 @@ func (h *http) GetConfig() map[string]interface{} {
 }
 
 func (h *http) PrepareEventAndSubmitToBatch(ctx *fasthttp.RequestCtx) (chan interface{}, context.CancelFunc) {
-	event := &Event{
-		ctx:          ctx,
-		externalAuth: h.externalAuth,
-	}
+	event := &Event{}
+	event.ctx = ctx
 	return h.SubmitEventToBatch(event)
 }
 
@@ -190,7 +181,7 @@ func (h *http) AllocateWorkerAndSubmitEvent(ctx *fasthttp.RequestCtx,
 	}
 
 	// submit to worker
-	response, processError = h.SubmitEventToWorker(functionLogger, workerInstance, &Event{ctx: ctx, externalAuth: h.externalAuth})
+	response, processError = h.SubmitEventToWorker(functionLogger, workerInstance, &Event{ctx: ctx})
 	return response, workerInstance, nil, processError
 }
 
