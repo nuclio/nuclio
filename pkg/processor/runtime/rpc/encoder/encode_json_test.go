@@ -36,6 +36,11 @@ var (
 	testTriggerInfoProvider = &triggertest.TestTriggerInfoProvider{}
 )
 
+type authInfoEvent struct {
+	*triggertest.TestEvent
+	authInfo *nuclio.AuthInfo
+}
+
 type EventJSONEncoderSuite struct {
 	suite.Suite
 }
@@ -92,6 +97,41 @@ func (suite *EventJSONEncoderSuite) TestEncode() {
 	require.Equal(testEvent.GetType(), out["type"], "bad type")
 	require.Equal(testEvent.GetTypeVersion(), out["type_version"], "bad type version")
 	require.Equal(testEvent.GetVersion(), out["version"], "bad version")
+}
+
+func (suite *EventJSONEncoderSuite) TestEncodeAuthInfo() {
+	require := suite.Require()
+	logger, err := nucliozap.NewNuclioZapTest("test")
+	require.NoError(err, "Can't create logger")
+
+	for _, testCase := range []struct {
+		name     string
+		authInfo *nuclio.AuthInfo
+		expected interface{}
+	}{
+		{name: "no auth info", authInfo: nil, expected: nil},
+		{
+			name:     "with auth info",
+			authInfo: &nuclio.AuthInfo{Issuer: "issuer-a", Identity: "alice"},
+			expected: map[string]interface{}{"issuer": "issuer-a", "identity": "alice"},
+		},
+	} {
+		suite.Run(testCase.name, func() {
+			var buf bytes.Buffer
+			testEvent := triggertest.NewTestEvent(testID, testTriggerInfoProvider)
+			testEvent.AuthInfo = testCase.authInfo
+			require.NoError(NewEventJSONEncoder(logger, &buf).Encode(testEvent), "Can't encode event")
+
+			out := make(map[string]interface{})
+			require.NoError(json.NewDecoder(&buf).Decode(&out), "Can't decode event")
+			require.Contains(out, "auth_info")
+			require.Equal(testCase.expected, out["auth_info"])
+		})
+	}
+}
+
+func (e *authInfoEvent) GetAuthInfo() *nuclio.AuthInfo {
+	return e.authInfo
 }
 
 func TestEventJSONEncoder(t *testing.T) {

@@ -48,6 +48,19 @@ func eventAsMap(event nuclio.Event) map[string]interface{} {
 		"version":      event.GetVersion(),
 		"offset":       event.GetOffset(),
 		"topic":        event.GetTopic(),
+		"auth_info":    authInfoAsMap(event.GetAuthInfo()),
 	}
 	return eventToEncode
+}
+
+// authInfoAsMap returns nil for an unauthenticated event, so the wrapper sees a null auth_info
+func authInfoAsMap(authInfo *nuclio.AuthInfo) map[string]string {
+	if authInfo == nil {
+		return nil
+	}
+
+	return map[string]string{
+		"issuer":   authInfo.Issuer,
+		"identity": authInfo.Identity,
+	}
 }

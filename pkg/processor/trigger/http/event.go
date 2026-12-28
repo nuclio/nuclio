@@ -19,6 +19,8 @@ package http
 import (
 	"time"
 
+	"github.com/nuclio/nuclio/pkg/common/headers"
+
 	"github.com/nuclio/nuclio-sdk-go"
 	"github.com/valyala/fasthttp"
 )
@@ -27,6 +29,9 @@ import (
 type Event struct {
 	nuclio.AbstractEvent
 	ctx *fasthttp.RequestCtx
+
+	// externalAuth is set when the function authenticates callers in external mode
+	externalAuth bool
 }
 
 // GetContentType returns the content type of the body
@@ -113,4 +118,16 @@ func (e *Event) GetFields() map[string]interface{} {
 // GetTimestamp returns when the event originated
 func (e *Event) GetTimestamp() time.Time {
 	return e.ctx.Time()
+}
+
+// GetAuthInfo returns the caller's verified identity, or nil when the function does not use external authentication
+func (e *Event) GetAuthInfo() *nuclio.AuthInfo {
+	if !e.externalAuth {
+		return nil
+	}
+
+	return &nuclio.AuthInfo{
+		Issuer:   e.GetHeaderString(headers.NuclioAuthIssuer),
+		Identity: e.GetHeaderString(headers.NuclioAuthIdentity),
+	}
 }
