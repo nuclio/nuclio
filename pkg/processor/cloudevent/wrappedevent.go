@@ -160,8 +160,3 @@ func (we *wrappedEvent) GetVersion() string {
 func (we *wrappedEvent) GetTopic() string {
 	return we.event.GetTopic()
 }
-
-// GetAuthInfo returns the verified identity of the caller
-func (we *wrappedEvent) GetAuthInfo() *nuclio.AuthInfo {
-	return we.event.GetAuthInfo()
-}

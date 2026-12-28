@@ -42,7 +42,6 @@ func (ti *TestTriggerInfoProvider) GetName() string  { return "test name" }
 type TestEvent struct {
 	testID                  nuclio.ID
 	testTriggerInfoProvider nuclio.TriggerInfoProvider
-	AuthInfo                *nuclio.AuthInfo // AuthInfo is returned by GetAuthInfo, nil by default
 	// We don't embed nuclio.AbstractEvent so we'll have all methods
 }
 
@@ -128,10 +127,6 @@ func (te *TestEvent) GetOffset() int {
 
 func (te *TestEvent) GetTopic() string {
 	return ""
-}
-
-func (te *TestEvent) GetAuthInfo() *nuclio.AuthInfo {
-	return te.AuthInfo
 }
 
 func (te *TestEvent) GetTriggerInfo() nuclio.TriggerInfoProvider {
