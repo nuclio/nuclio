@@ -36,11 +36,6 @@ var (
 	testTriggerInfoProvider = &triggertest.TestTriggerInfoProvider{}
 )
 
-type authInfoEvent struct {
-	*triggertest.TestEvent
-	authInfo *nuclio.AuthInfo
-}
-
 type EventJSONEncoderSuite struct {
 	suite.Suite
 }
@@ -128,10 +123,6 @@ func (suite *EventJSONEncoderSuite) TestEncodeAuthInfo() {
 			require.Equal(testCase.expected, out["auth_info"])
 		})
 	}
-}
-
-func (e *authInfoEvent) GetAuthInfo() *nuclio.AuthInfo {
-	return e.authInfo
 }
 
 func TestEventJSONEncoder(t *testing.T) {
