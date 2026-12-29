@@ -28,9 +28,9 @@ import (
 
 	"github.com/nuclio/errors"
 	"github.com/nuclio/logger"
+	validation "k8s.io/apimachinery/pkg/api/validate/content"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/tools/cache"
 )
@@ -59,7 +59,7 @@ func newAPIGatewayOperator(ctx context.Context,
 	newAPIGatewayOperator.operator, err = operator.NewMultiWorker(ctx,
 		loggerInstance,
 		numWorkers,
-		newAPIGatewayOperator.getListWatcher(ctx, controller.namespace),
+		newAPIGatewayOperator.getListWatcher(controller.namespace),
 		&nuclioio.NuclioAPIGateway{},
 		resyncInterval,
 		newAPIGatewayOperator)
@@ -103,7 +103,7 @@ func (ago *apiGatewayOperator) CreateOrUpdate(ctx context.Context, object runtim
 	}
 
 	// validate api gateway name is according to k8s convention
-	errorMessages := validation.IsQualifiedName(apiGateway.Name)
+	errorMessages := validation.IsLabelKey(apiGateway.Name)
 	if len(errorMessages) != 0 {
 		joinedErrorMessage := strings.Join(errorMessages, ", ")
 		return errors.Errorf("Api gateway name doesn't conform to k8s naming convention. Errors: %s", joinedErrorMessage)
@@ -153,12 +153,12 @@ func (ago *apiGatewayOperator) Delete(ctx context.Context, namespace string, nam
 	return nil
 }
 
-func (ago *apiGatewayOperator) getListWatcher(ctx context.Context, namespace string) cache.ListerWatcher {
+func (ago *apiGatewayOperator) getListWatcher(namespace string) cache.ListerWatcher {
 	return &cache.ListWatch{
-		ListFunc: func(options metav1.ListOptions) (runtime.Object, error) {
+		ListWithContextFunc: func(ctx context.Context, options metav1.ListOptions) (runtime.Object, error) {
 			return ago.controller.nuclioClientSet.NuclioV1beta1().NuclioAPIGateways(namespace).List(ctx, options)
 		},
-		WatchFunc: func(options metav1.ListOptions) (watch.Interface, error) {
+		WatchFuncWithContext: func(ctx context.Context, options metav1.ListOptions) (watch.Interface, error) {
 			return ago.controller.nuclioClientSet.NuclioV1beta1().NuclioAPIGateways(namespace).Watch(ctx, options)
 		},
 	}

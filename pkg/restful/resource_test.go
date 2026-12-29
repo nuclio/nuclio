@@ -90,7 +90,7 @@ func (suite *resourceTestSuite) SetupTest() {
 	suite.router = chi.NewRouter()
 
 	// set the router as the handler for requests
-	suite.testHTTPServer = httptest.NewServer(suite.router)
+	suite.testHTTPServer = httptest.NewTestServer(suite.T(), suite.router)
 }
 
 func (suite *resourceTestSuite) TearDownTest() {
@@ -116,6 +116,9 @@ func (suite *resourceTestSuite) sendRequest(method string,
 	encodedExpectedResponse interface{},
 	expectedResponseHeaders map[string][]string) (*http.Response, map[string]interface{}) {
 
+	// the server URL is only set once the client is requested
+	client := suite.testHTTPServer.Client()
+
 	request, err := http.NewRequest(method, suite.testHTTPServer.URL+path, nil)
 	suite.Require().NoError(err)
 
@@ -123,7 +126,7 @@ func (suite *resourceTestSuite) sendRequest(method string,
 		request.Header.Set(headerKey, headerValue)
 	}
 
-	response, err := http.DefaultClient.Do(request)
+	response, err := client.Do(request)
 	suite.Require().NoError(err)
 
 	encodedResponseBody, err := io.ReadAll(response.Body)

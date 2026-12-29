@@ -114,8 +114,8 @@ endif
 
 NUCLIO_PYTHON_BASE_IMAGE_NAME ?= python
 
-NUCLIO_BASE_IMAGE_TAG ?= 1.26
-NUCLIO_BASE_ALPINE_IMAGE_TAG ?= 1.26-alpine
+NUCLIO_BASE_IMAGE_TAG ?= 1.27
+NUCLIO_BASE_ALPINE_IMAGE_TAG ?= 1.27-alpine
 DEFAULT_NUCTL_DOCUMENTATION_PATH := docs/reference/nuctl/cli
 NUCTL_DOCUMENTATION_PATH := $(if $(NUCTL_DOCUMENTATION_PATH),$(NUCTL_DOCUMENTATION_PATH),$(DEFAULT_NUCTL_DOCUMENTATION_PATH))
 
@@ -728,7 +728,7 @@ ensure-test-files-annotated:
 	@echo "All go test files have //go:build test_X annotation"
 	@exit $(.SHELLSTATUS)
 
-GOLANGCI_LINT_VERSION := 2.12.1
+GOLANGCI_LINT_VERSION := 2.16.0
 GOLANGCI_LINT_BIN := $(CURDIR)/.bin/golangci-lint
 GOLANGCI_LINT_INSTALL_COMMAND := GOBIN=$(CURDIR)/.bin go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v$(GOLANGCI_LINT_VERSION)
 

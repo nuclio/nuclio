@@ -1000,7 +1000,7 @@ func (lc *lazyClient) createOrUpdateCronTriggerCronJobs(ctx context.Context,
 
 // delete every cron-trigger-cron-job of the function that has been removed from the function's triggers
 func (lc *lazyClient) deleteRemovedCronTriggersCronJob(ctx context.Context,
-	functionLabels labels.Set,
+	_ labels.Set,
 	function *nuclioio.NuclioFunction,
 	newCronTriggers map[string]functionconfig.Trigger) error {
 
@@ -2563,7 +2563,7 @@ func (lc *lazyClient) getCronTriggerInvocationURL(resources Resources, namespace
 }
 
 func (lc *lazyClient) generateCronTriggerCronJobSpec(ctx context.Context,
-	functionLabels labels.Set,
+	_ labels.Set,
 	function *nuclioio.NuclioFunction,
 	resources Resources,
 	cronTrigger functionconfig.Trigger) (*batchv1.CronJobSpec, error) {
@@ -3062,7 +3062,7 @@ func (lc *lazyClient) populateDeploymentContainer(ctx context.Context,
 	// readiness goes through the auth-proxy when one fronts the function, so the pod turns ready only once
 	// both the proxy and the processor serve.
 	// Liveness stays direct on the health check port, so a proxy fault never restarts the function container.
-	readinessProbePort := abstract.FunctionContainerHTTPPort
+	readinessProbePort := int32(abstract.FunctionContainerHTTPPort)
 	if lc.functionAuthenticationEnabled(function) {
 		readinessProbePort = abstract.AuthProxyProcessorListenPort
 	}
@@ -3070,7 +3070,7 @@ func (lc *lazyClient) populateDeploymentContainer(ctx context.Context,
 	container.ReadinessProbe = &v1.Probe{
 		ProbeHandler: v1.ProbeHandler{
 			HTTPGet: &v1.HTTPGetAction{
-				Port: intstr.FromInt(readinessProbePort),
+				Port: intstr.FromInt32(readinessProbePort),
 				Path: http.InternalHealthPath,
 			},
 		},
@@ -3083,7 +3083,7 @@ func (lc *lazyClient) populateDeploymentContainer(ctx context.Context,
 	container.LivenessProbe = &v1.Probe{
 		ProbeHandler: v1.ProbeHandler{
 			HTTPGet: &v1.HTTPGetAction{
-				Port: intstr.FromInt(abstract.FunctionContainerHealthCheckHTTPPort),
+				Port: intstr.FromInt32(abstract.FunctionContainerHealthCheckHTTPPort),
 				Path: "/live",
 			},
 		},

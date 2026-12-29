@@ -249,8 +249,9 @@ func (suite *ServerTestSuite) TestReverseProxyRemovesSidecarHeadersFromClient() 
 			handler, err := newReverseProxyHandler(suite.logger, upstream.URL, authenticator)
 			suite.Require().NoError(err)
 
-			server := httptest.NewServer(handler)
-			defer server.Close()
+			// the proxy under test dials the upstream by URL, so only this front server is in-memory
+			server := httptest.NewTestServer(suite.T(), handler)
+			client := server.Client()
 
 			request, err := http.NewRequest(http.MethodGet, server.URL, nil)
 			suite.Require().NoError(err)
@@ -260,7 +261,7 @@ func (suite *ServerTestSuite) TestReverseProxyRemovesSidecarHeadersFromClient() 
 				request.Header.Set("Connection", testCase.connection)
 			}
 
-			response, err := http.DefaultClient.Do(request)
+			response, err := client.Do(request)
 			suite.Require().NoError(err)
 			suite.Require().NoError(response.Body.Close())
 

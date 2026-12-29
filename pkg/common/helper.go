@@ -180,16 +180,6 @@ func StringSliceContainsString(slice []string, str string) bool {
 	return false
 }
 
-// StringSliceContainsStringPrefix returns whether the input str has prefix
-func StringSliceContainsStringPrefix(prefixes []string, str string) bool {
-	for _, prefix := range prefixes {
-		if strings.HasPrefix(str, prefix) {
-			return true
-		}
-	}
-	return false
-}
-
 // StringSliceContainsStringSuffix returns whether the input str has suffix
 func StringSliceContainsStringSuffix(prefixes []string, str string) bool {
 	for _, prefix := range prefixes {
@@ -433,14 +423,6 @@ func GetEnvOrDefaultBoolWithLegacyKey(key, legacyKey string, defaultValue bool) 
 		strconv.FormatBool(defaultValue))) == "true"
 }
 
-func GetEnvOrDefaultInt(key string, defaultValue int) int {
-	valueInt, err := strconv.Atoi(GetEnvOrDefaultString(key, strconv.Itoa(defaultValue)))
-	if err != nil {
-		return defaultValue
-	}
-	return valueInt
-}
-
 // GetEnvOrDefaultStringSlice resolves key as a comma-separated list, dropping blanks and duplicates.
 func GetEnvOrDefaultStringSlice(key string, defaultValue []string) []string {
 	raw, ok := os.LookupEnv(key)
@@ -476,21 +458,6 @@ func RenderTemplate(text string, data map[string]interface{}) (string, error) {
 	templateToRender, err := template.New("t").Parse(text)
 	if err != nil {
 		return "", errors.Wrap(err, "Failed to create template")
-	}
-
-	return renderTemplate(templateToRender, data)
-}
-
-func RenderTemplateWithCustomDelimiters(text string,
-	data map[string]interface{},
-	leftDelimiter string,
-	rightDelimiter string) (string, error) {
-
-	templateToRender, err := template.New("t").
-		Delims(leftDelimiter, rightDelimiter).
-		Parse(text)
-	if err != nil {
-		return "", errors.Wrap(err, "Failed to create template with custom delimiters")
 	}
 
 	return renderTemplate(templateToRender, data)
@@ -577,8 +544,8 @@ func CompileImageName(registryURL string, imageName string) string {
 
 // StripImageTag strips the trailing ":tag" from an image reference, leaving the bare repo path.
 func StripImageTag(image string) string {
-	if lastSlash, lastColon := strings.LastIndex(image, "/"), strings.LastIndex(image, ":"); lastColon > lastSlash {
-		return image[:lastColon]
+	if repo, tag, found := strings.CutLast(image, ":"); found && !strings.Contains(tag, "/") {
+		return repo
 	}
 	return image
 }

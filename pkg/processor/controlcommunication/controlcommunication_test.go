@@ -164,9 +164,7 @@ func (s *BrokerTestSuite) TestCloseRaceWithSend() {
 	stop := make(chan struct{})
 
 	for i := 0; i < 8; i++ {
-		senders.Add(1)
-		go func() {
-			defer senders.Done()
+		senders.Go(func() {
 			for {
 				select {
 				case <-stop:
@@ -175,7 +173,7 @@ func (s *BrokerTestSuite) TestCloseRaceWithSend() {
 					_ = s.broker.SendToConsumers(&ControlMessage{Kind: StreamMessageAckKind})
 				}
 			}
-		}()
+		})
 	}
 
 	// drain a few messages so the readers don't all park immediately, then

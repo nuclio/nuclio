@@ -205,17 +205,15 @@ func (suite *TestSuite) DeployFunctionAndRequestsWithBenchmark(
 			sem := make(chan struct{}, requestsInParallel)
 
 			for i := 0; i < numRequests; i++ {
-				wg.Add(1)
 				sem <- struct{}{}
 
-				go func() {
-					defer wg.Done()
+				wg.Go(func() {
 					defer func() { <-sem }()
 
 					if !suite.SendRequestVerifyResponse(request) {
 						errChan <- struct{}{}
 					}
-				}()
+				})
 			}
 
 			wg.Wait()
