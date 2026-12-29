@@ -40,7 +40,7 @@ require (
 	github.com/nuclio/gosecretive v0.0.3
 	github.com/nuclio/logger v0.0.1
 	github.com/nuclio/logger-appinsights v0.0.2
-	github.com/nuclio/nuclio-sdk-go v0.5.3
+	github.com/nuclio/nuclio-sdk-go v0.5.4
 	github.com/nuclio/opa-client v0.0.4
 	github.com/nuclio/zap v0.3.1
 	github.com/opensearch-project/opensearch-go/v4 v4.6.0
@@ -58,10 +58,10 @@ require (
 	github.com/v3io/v3io-go v0.3.14
 	github.com/v3io/v3io-go-http v0.0.1
 	github.com/v3io/version-go v0.0.2
-	github.com/valyala/fasthttp v1.73.0
+	github.com/valyala/fasthttp v1.85.0
 	github.com/vmihailenco/msgpack/v4 v4.3.13
 	github.com/xdg-go/scram v1.2.0
-	golang.org/x/crypto v0.61.0
+	golang.org/x/crypto v0.62.0
 	golang.org/x/image v0.47.0
 	golang.org/x/net v0.65.0
 	golang.org/x/oauth2 v0.37.0
@@ -160,7 +160,7 @@ require (
 	github.com/josharian/intern v1.0.0 // indirect
 	github.com/json-iterator/go v1.1.12 // indirect
 	github.com/kevinburke/ssh_config v1.6.0 // indirect
-	github.com/klauspost/compress v1.20.2 // indirect
+	github.com/klauspost/compress v1.21.0 // indirect
 	github.com/klauspost/cpuid/v2 v2.3.0 // indirect
 	github.com/klauspost/pgzip v1.2.6 // indirect
 	github.com/logrusorgru/aurora/v4 v4.0.0 // indirect
@@ -170,6 +170,7 @@ require (
 	github.com/mattn/go-runewidth v0.0.24 // indirect
 	github.com/modern-go/concurrent v0.0.0-20180306012644-bacd9c7ef1dd // indirect
 	github.com/modern-go/reflect2 v1.0.3-0.20250322232337-35a7c28c31ee // indirect
+	github.com/molecule-man/go-brrr v1.3.2-0.20261101111244-7f3bd1ff320b // indirect
 	github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 // indirect
 	github.com/nats-io/nkeys v0.4.16 // indirect
 	github.com/nats-io/nuid v1.0.1 // indirect

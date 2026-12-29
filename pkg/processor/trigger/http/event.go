@@ -19,6 +19,8 @@ package http
 import (
 	"time"
 
+	"github.com/nuclio/nuclio/pkg/common/headers"
+
 	"github.com/nuclio/nuclio-sdk-go"
 	"github.com/valyala/fasthttp"
 )
@@ -113,4 +115,18 @@ func (e *Event) GetFields() map[string]interface{} {
 // GetTimestamp returns when the event originated
 func (e *Event) GetTimestamp() time.Time {
 	return e.ctx.Time()
+}
+
+// GetAuthInfo returns the caller's identity as set by the auth-proxy, or nil when the identity headers are empty
+func (e *Event) GetAuthInfo() *nuclio.AuthInfo {
+	issuer := e.GetHeaderString(headers.NuclioAuthIssuer)
+	identity := e.GetHeaderString(headers.NuclioAuthIdentity)
+	if issuer == "" && identity == "" {
+		return nil
+	}
+
+	return &nuclio.AuthInfo{
+		Issuer:   issuer,
+		Identity: identity,
+	}
 }

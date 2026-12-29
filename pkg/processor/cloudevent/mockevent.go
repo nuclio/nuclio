@@ -199,3 +199,10 @@ func (me *mockEvent) GetTopic() string {
 	args := me.Called()
 	return args.String(0)
 }
+
+// GetAuthInfo returns the verified identity of the caller
+func (me *mockEvent) GetAuthInfo() *nuclio.AuthInfo {
+	args := me.Called()
+	authInfo, _ := args.Get(0).(*nuclio.AuthInfo)
+	return authInfo
+}

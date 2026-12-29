@@ -22,6 +22,11 @@ available, a `503` error is returned.
 > The `/__internal/health` path is always allowed without authentication so the kubelet can reach the processor's
 > liveness/readiness probe.
 
+> **Caller identity:** When the auth-proxy validates the caller's token in `external` mode, it sets the
+> `X-Nuclio-Auth-Issuer` and `X-Nuclio-Auth-Identity` headers. When either header is non-empty, the processor
+> exposes them to the handler as the event's `AuthInfo` (`event.GetAuthInfo()` in Go, `event.auth_info` in Python),
+> with `issuer` and `identity` fields. Otherwise the handler receives no `AuthInfo`.
+
 ## Attributes
 
 | **Path**                                               | **Type**        | **Description**                                                                                                                                                                                                                                                                                                       |

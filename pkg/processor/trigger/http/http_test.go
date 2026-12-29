@@ -207,6 +207,28 @@ func (suite *TestSuite) TestGetFieldsRepeatedQueryParameters() {
 	suite.Require().Equal("10", singleFields["limit"])
 }
 
+func (suite *TestSuite) TestGetAuthInfo() {
+	// identity headers set by the auth-proxy are exposed
+	requestCtx := &fasthttp.RequestCtx{}
+	requestCtx.Request.Header.Set(headers.NuclioAuthIssuer, "issuer-a")
+	requestCtx.Request.Header.Set(headers.NuclioAuthIdentity, "alice")
+	authInfo := (&Event{ctx: requestCtx}).GetAuthInfo()
+	suite.Require().NotNil(authInfo)
+	suite.Require().Equal("issuer-a", authInfo.Issuer)
+	suite.Require().Equal("alice", authInfo.Identity)
+
+	// a single non-empty header is enough
+	requestCtx = &fasthttp.RequestCtx{}
+	requestCtx.Request.Header.Set(headers.NuclioAuthIdentity, "alice")
+	authInfo = (&Event{ctx: requestCtx}).GetAuthInfo()
+	suite.Require().NotNil(authInfo)
+	suite.Require().Equal("", authInfo.Issuer)
+	suite.Require().Equal("alice", authInfo.Identity)
+
+	// no identity headers: no auth info
+	suite.Require().Nil((&Event{ctx: &fasthttp.RequestCtx{}}).GetAuthInfo())
+}
+
 func (suite *TestSuite) TestInternalHealthiness() {
 	client := suite.getClient()
 	for _, testCase := range []struct {
