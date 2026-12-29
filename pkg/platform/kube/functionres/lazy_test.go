@@ -1459,7 +1459,7 @@ func (suite *lazyTestSuite) TestPopulateDeploymentContainerReadinessProbePort() 
 	for _, testCase := range []struct {
 		name                       string
 		functionAuthEnabled        bool
-		expectedReadinessProbePort int
+		expectedReadinessProbePort int32
 	}{
 		{
 			name:                       "auth off probes the processor directly",
@@ -1496,9 +1496,9 @@ func (suite *lazyTestSuite) TestPopulateDeploymentContainerReadinessProbePort() 
 				functionInstance,
 				container)
 
-			suite.Require().Equal(intstr.FromInt(testCase.expectedReadinessProbePort),
+			suite.Require().Equal(intstr.FromInt32(testCase.expectedReadinessProbePort),
 				container.ReadinessProbe.HTTPGet.Port)
-			suite.Require().Equal(intstr.FromInt(abstract.FunctionContainerHealthCheckHTTPPort),
+			suite.Require().Equal(intstr.FromInt32(abstract.FunctionContainerHealthCheckHTTPPort),
 				container.LivenessProbe.HTTPGet.Port)
 		})
 	}
