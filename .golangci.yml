@@ -66,6 +66,11 @@ linters:
         text: comment on
       - path: (.+)\.go$
         text: error should be the last
+
+      # the v3io/fuse volume driver is a supported feature that still relies on FlexVolume
+      - linters:
+          - staticcheck
+        text: FlexVolume is deprecated
     paths:
       - docs
       - hack
