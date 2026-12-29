@@ -114,7 +114,7 @@ func (suite *dashboardTestSuite) SetupTest() {
 	}
 
 	// create an HTTP server from the dashboard server
-	suite.httpServer = httptest.NewServer(suite.dashboardServer.Router)
+	suite.httpServer = httptest.NewTestServer(suite.T(), suite.dashboardServer.Router)
 }
 
 func (suite *dashboardTestSuite) TeardownTest() {
@@ -128,6 +128,9 @@ func (suite *dashboardTestSuite) sendRequest(method string,
 	expectedStatusCode *int,
 	encodedExpectedResponse interface{}) (*http.Response, map[string]interface{}) {
 
+	// the server URL is only set once the client is requested
+	client := suite.httpServer.Client()
+
 	request, err := http.NewRequest(method, suite.httpServer.URL+path, requestBody)
 	suite.Require().NoError(err)
 
@@ -135,7 +138,7 @@ func (suite *dashboardTestSuite) sendRequest(method string,
 		request.Header.Set(headerKey, headerValue)
 	}
 
-	response, err := http.DefaultClient.Do(request)
+	response, err := client.Do(request)
 	suite.Require().NoError(err)
 
 	encodedResponseBody, err := io.ReadAll(response.Body)

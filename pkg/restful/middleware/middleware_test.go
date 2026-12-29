@@ -45,7 +45,7 @@ func (suite *middlewareTestSuite) SetupTest() {
 	suite.router = chi.NewRouter()
 
 	// set the router as the handler for requests
-	suite.testHTTPServer = httptest.NewServer(suite.router)
+	suite.testHTTPServer = httptest.NewTestServer(suite.T(), suite.router)
 }
 
 func (suite *middlewareTestSuite) TearDownTest() {

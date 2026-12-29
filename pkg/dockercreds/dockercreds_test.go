@@ -24,6 +24,7 @@ import (
 	"os"
 	"path"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nuclio/nuclio/pkg/dockerclient"
@@ -31,6 +32,7 @@ import (
 
 	"github.com/nuclio/logger"
 	"github.com/nuclio/zap"
+	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
 )
 
@@ -370,18 +372,21 @@ func (suite *LogInFromDirTestSuite) TestRefreshLogins() {
 
 	// expect user1 to be refreshed three times (uses interval from name), user 2 to be refreshed twice (uses interval
 	// from default). Add one to each since login occurs immediately
-	dockerCreds, err := NewDockerCreds(suite.logger, suite.mockDockerClient, &defaultRefreshInterval)
-	suite.Require().NoError(err)
+	// the refresh tickers run on the bubble's fake clock, so the waits below take no real time
+	synctest.Test(suite.T(), func(t *testing.T) {
+		dockerCreds, err := NewDockerCreds(suite.logger, suite.mockDockerClient, &defaultRefreshInterval)
+		require.NoError(t, err)
 
-	err = dockerCreds.LoadFromDir(suite.tempDir)
-	suite.Require().NoError(err)
+		err = dockerCreds.LoadFromDir(suite.tempDir)
+		require.NoError(t, err)
 
-	// wait 3.5 seconds to allow the 1 second interval to happen fully 3 times
-	time.Sleep(3500 * time.Millisecond)
+		// wait 3.5 seconds to allow the 1 second interval to happen fully 3 times
+		synctest.Sleep(3500 * time.Millisecond)
 
-	// make sure all expectations are met
-	suite.mockDockerClient.AssertExpectations(suite.T())
-	dockerCreds.cancelLogins()
+		// make sure all expectations are met
+		suite.mockDockerClient.AssertExpectations(t)
+		dockerCreds.cancelLogins()
+	})
 }
 
 func (suite *LogInFromDirTestSuite) TestNoRefreshLogins() {
@@ -403,14 +408,18 @@ func (suite *LogInFromDirTestSuite) TestNoRefreshLogins() {
 		URL:      "https://url2",
 	}).Return(nil).Once()
 
-	err = suite.dockerCreds.LoadFromDir(suite.tempDir)
-	suite.Require().NoError(err)
+	// the refresh tickers run on the bubble's fake clock, so the wait below takes no real time
+	synctest.Test(suite.T(), func(t *testing.T) {
+		err = suite.dockerCreds.LoadFromDir(suite.tempDir)
+		require.NoError(t, err)
 
-	// wait 3 seconds - nothing should happen
-	time.Sleep(3 * time.Second)
+		// wait 3 seconds - nothing should happen
+		synctest.Sleep(3 * time.Second)
 
-	// make sure all expectations are met
-	suite.mockDockerClient.AssertExpectations(suite.T())
+		// make sure all expectations are met
+		suite.mockDockerClient.AssertExpectations(t)
+		suite.dockerCreds.cancelLogins()
+	})
 }
 
 func (suite *LogInFromDirTestSuite) createFilesInDir(baseDir string, nodes []interface{}) error {
