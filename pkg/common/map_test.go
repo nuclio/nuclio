@@ -75,6 +75,16 @@ func (ts *MapTestSuite) TestCopyStringMapOrNilReturnsNilWhenEmpty() {
 	ts.Nil(CopyStringMapOrNil(map[string]string{}))
 }
 
+func (ts *MapTestSuite) TestStringToStringMapKeepsSeparatorInValue() {
+	result := StringToStringMap("Authorization=Basic dXNlcjpwYXNz==,key=a=b,plain=value", "=")
+
+	ts.Require().Equal(map[string]string{
+		"Authorization": "Basic dXNlcjpwYXNz==",
+		"key":           "a=b",
+		"plain":         "value",
+	}, result)
+}
+
 func TestMapTestSuite(t *testing.T) {
 	suite.Run(t, new(MapTestSuite))
 }
