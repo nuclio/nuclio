@@ -76,7 +76,7 @@ func (r *jobRunner) GetKind() string {
 }
 
 // GetBaseImageRegistry returns the base image registry.
-func (r *jobRunner) GetBaseImageRegistry(registry string) string {
+func (r *jobRunner) GetBaseImageRegistry(_ string) string {
 	return r.builderConfiguration.DefaultBaseRegistryURL
 }
 
@@ -86,7 +86,7 @@ func (r *jobRunner) GetRegistryKind() string {
 }
 
 // GetOnbuildImageRegistry returns the onbuild base registry.
-func (r *jobRunner) GetOnbuildImageRegistry(registry string) string {
+func (r *jobRunner) GetOnbuildImageRegistry(_ string) string {
 	return r.builderConfiguration.DefaultOnbuildRegistryURL
 }
 
@@ -482,7 +482,7 @@ func (r *jobRunner) resolveFailFast(ctx context.Context,
 				// skip in case job hasn't started yet. it will fail on timeout if getJobPod keeps failing.
 				continue
 			}
-			if jobPod.Status.Phase == v1.PodPending || jobPod.Status.Phase == v1.PodUnknown {
+			if jobPod.Status.Phase == v1.PodPending {
 				if failure, failed := r.getLastPodWarningEvent(ctx, namespace, jobPod.Name); failed {
 					errorMessage := fmt.Sprintf("%s event for pod %s. Message: %s",
 						failure.Reason,
