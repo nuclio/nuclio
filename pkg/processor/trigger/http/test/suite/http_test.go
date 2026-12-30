@@ -119,7 +119,7 @@ func (suite *HTTPTestSuite) TestMaxRequestBodySize() {
 	trigger.Kind = "http"
 	trigger.Attributes["maxRequestBodySize"] = maxRequestBodySize
 	statusOK := fasthttp.StatusOK
-	statusBadRequest := fasthttp.StatusBadRequest
+	statusRequestEntityTooLarge := fasthttp.StatusRequestEntityTooLarge
 	suite.DeployFunctionAndRequests(createFunctionOptions,
 		[]*Request{
 			// Happy flows
@@ -138,7 +138,7 @@ func (suite *HTTPTestSuite) TestMaxRequestBodySize() {
 			{
 				RequestMethod:              "POST",
 				RequestBody:                string(make([]byte, maxRequestBodySize+1)),
-				ExpectedResponseStatusCode: &statusBadRequest,
+				ExpectedResponseStatusCode: &statusRequestEntityTooLarge,
 			},
 		})
 }
