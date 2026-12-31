@@ -27,6 +27,7 @@ import (
 	"os"
 	"path"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1294,7 +1295,98 @@ func (p *Platform) checkAndSetFunctionUnhealthy(containerID string, function pla
 		&p.Config.Local.FunctionContainersHealthinessTimeout); err != nil {
 		return p.setFunctionUnhealthy(function)
 	}
-	return nil
+
+	container, err := p.getFunctionContainer(containerID)
+	if err != nil {
+		return errors.Wrap(err, "Failed to get function container")
+	}
+	if invocationStatusChanged, err := p.refreshFunctionInvocationStatus(container,
+		function.GetStatus()); err != nil || !invocationStatusChanged {
+		return err
+	}
+
+	// the function may have been redeployed or deleted since it was read, so update its latest stored configuration
+	functions, err := p.localStore.GetFunctions(&function.GetConfig().Meta)
+	if err != nil {
+		return errors.Wrap(err, "Failed to get function from the local store")
+	}
+	if len(functions) == 0 || functions[0].GetStatus().State != functionconfig.FunctionStateReady {
+		return nil
+	}
+	function = functions[0]
+	functionStatus := function.GetStatus()
+	if invocationStatusChanged, err := p.refreshFunctionInvocationStatus(container,
+		functionStatus); err != nil || !invocationStatusChanged {
+		return err
+	}
+
+	p.Logger.InfoWith("Function container addresses have changed, updating function status",
+		"functionName", function.GetConfig().Meta.Name,
+		"httpPort", functionStatus.HTTPPort,
+		"internalInvocationURLs", functionStatus.InternalInvocationURLs,
+		"externalInvocationURLs", functionStatus.ExternalInvocationURLs)
+
+	return p.localStore.CreateOrUpdateFunction(&functionconfig.ConfigWithStatus{
+		Config: *function.GetConfig(),
+		Status: *functionStatus,
+	})
+}
+
+func (p *Platform) getFunctionContainer(containerID string) (*dockerclient.Container, error) {
+	containers, err := p.dockerClient.GetContainers(&dockerclient.GetContainerOptions{
+		ID: containerID,
+	})
+	if err != nil {
+		return nil, errors.Wrap(err, "Failed to get containers")
+	}
+	if len(containers) == 0 {
+		return nil, errors.Errorf("Container %s is not running", containerID)
+	}
+	return &containers[0], nil
+}
+
+// refreshFunctionInvocationStatus updates the HTTP port and invocation URLs from the running container and returns
+// whether they have changed. Docker may assign a container a new host port and IP address every time it starts
+func (p *Platform) refreshFunctionInvocationStatus(container *dockerclient.Container,
+	functionStatus *functionconfig.Status) (bool, error) {
+	changed := false
+
+	httpPort, err := p.getContainerHTTPTriggerPort(container)
+	if err != nil {
+		return false, errors.Wrap(err, "Failed to get a container's HTTP-trigger port")
+	}
+	if httpPort != 0 && httpPort != functionStatus.HTTPPort {
+
+		// keep the hosts, they were resolved by whoever deployed the function
+		previousPortSuffix := fmt.Sprintf(":%d", functionStatus.HTTPPort)
+		externalInvocationURLs := make([]string, 0, len(functionStatus.ExternalInvocationURLs))
+		for _, invocationURL := range functionStatus.ExternalInvocationURLs {
+			if host, found := strings.CutSuffix(invocationURL, previousPortSuffix); found {
+				invocationURL = fmt.Sprintf("%s:%d", host, httpPort)
+			}
+			externalInvocationURLs = append(externalInvocationURLs, invocationURL)
+		}
+		functionStatus.ExternalInvocationURLs = externalInvocationURLs
+		functionStatus.HTTPPort = httpPort
+		changed = true
+	}
+
+	// use the network that the container was created with, as it may have been connected to others since then
+	networkName := container.HostConfig.NetworkMode
+	if networkName == "" || networkName == "default" {
+		networkName = "bridge"
+	}
+	if network, found := container.NetworkSettings.Networks[networkName]; found && network.IPAddress != "" {
+		internalInvocationURLs := []string{
+			fmt.Sprintf("%s:%d", network.IPAddress, abstract.FunctionContainerHTTPPort),
+		}
+		if !slices.Equal(internalInvocationURLs, functionStatus.InternalInvocationURLs) {
+			functionStatus.InternalInvocationURLs = internalInvocationURLs
+			changed = true
+		}
+	}
+
+	return changed, nil
 }
 
 func (p *Platform) setFunctionUnhealthy(function platform.Function) error {
@@ -1323,6 +1415,14 @@ func (p *Platform) checkAndSetFunctionHealthy(containerID string, function platf
 		return errors.Wrapf(err, "Failed to ensure the health of container ID %s", containerID)
 	}
 	functionStatus := function.GetStatus()
+
+	container, err := p.getFunctionContainer(containerID)
+	if err != nil {
+		return errors.Wrap(err, "Failed to get function container")
+	}
+	if _, err := p.refreshFunctionInvocationStatus(container, functionStatus); err != nil {
+		return errors.Wrap(err, "Failed to refresh function invocation status")
+	}
 
 	// set function as ready
 	functionStatus.State = functionconfig.FunctionStateReady

@@ -27,6 +27,7 @@ import (
 	"github.com/nuclio/nuclio/pkg/dockerclient"
 	"github.com/nuclio/nuclio/pkg/functionconfig"
 	"github.com/nuclio/nuclio/pkg/platform"
+	"github.com/nuclio/nuclio/pkg/platform/abstract"
 	"github.com/nuclio/nuclio/pkg/platform/local"
 	"github.com/nuclio/nuclio/pkg/platformconfig"
 	processorsuite "github.com/nuclio/nuclio/pkg/processor/test/suite"
@@ -153,6 +154,16 @@ func (suite *TestSuite) TestValidateFunctionContainersHealthiness() {
 				Name:      functionName,
 				Namespace: suite.namespace,
 			}, functionconfig.FunctionStateReady, time.Minute)
+			suite.requireFunctionPortMatchesContainer(functionName, deployResult.ContainerID)
+
+			// Restart the container without the function ever being marked as unhealthy. Docker may assign it a new port
+			err = suite.DockerClient.StopContainer(deployResult.ContainerID, 10)
+			suite.Require().NoError(err, "Could not stop container")
+			err = suite.DockerClient.StartContainer(deployResult.ContainerID)
+			suite.Require().NoError(err, "Failed to start container")
+
+			suite.Platform.(*local.Platform).ValidateFunctionContainersHealthiness(suite.ctx)
+			suite.requireFunctionPortMatchesContainer(functionName, deployResult.ContainerID)
 
 			return true
 		})
@@ -404,6 +415,21 @@ func (suite *TestSuite) getDeployOptions(functionName string) *platform.CreateFu
 	createFunctionOptions := suite.GetDeployOptions(functionName, filepath.Join(functionPath...))
 	createFunctionOptions.FunctionConfig.Spec.Build.NoBaseImagesPull = true
 	return createFunctionOptions
+}
+
+func (suite *TestSuite) requireFunctionPortMatchesContainer(functionName string, containerID string) {
+	containers, err := suite.DockerClient.GetContainers(&dockerclient.GetContainerOptions{ID: containerID})
+	suite.Require().NoError(err, "Failed to get containers")
+	suite.Require().Len(containers, 1)
+
+	containerPort, err := suite.DockerClient.GetContainerPort(&containers[0], abstract.FunctionContainerHTTPPort)
+	suite.Require().NoError(err, "Failed to get container port")
+
+	function := suite.GetFunction(&platform.GetFunctionsOptions{
+		Name:      functionName,
+		Namespace: suite.namespace,
+	})
+	suite.Require().Equal(containerPort, function.GetStatus().HTTPPort)
 }
 
 func (suite *TestSuite) getFunctionContainerId(localPlatform *local.Platform, config *functionconfig.Config) string {
