@@ -1322,7 +1322,9 @@ func (p *Platform) checkAndSetFunctionUnhealthy(containerID string, function pla
 
 	p.Logger.InfoWith("Function container addresses have changed, updating function status",
 		"functionName", function.GetConfig().Meta.Name,
-		"functionStatus", functionStatus)
+		"httpPort", functionStatus.HTTPPort,
+		"internalInvocationURLs", functionStatus.InternalInvocationURLs,
+		"externalInvocationURLs", functionStatus.ExternalInvocationURLs)
 
 	return p.localStore.CreateOrUpdateFunction(&functionconfig.ConfigWithStatus{
 		Config: *function.GetConfig(),
